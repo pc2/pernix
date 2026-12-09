@@ -139,7 +139,7 @@ build-bench/benchmarks/pernix-bench \
 
 build-bench/benchmarks/pernix-bench \
   --pernix-suite=standard \
-  --benchmark_filter='^cpu/scalar/decompress/api/f32/unsigned/.*'
+  --benchmark_filter='^cpu/scalar/decompress/api/f32/unsigned/bits:12/block:64/size:262144/sequential/real_time$'
 
 build-bench-openmp/benchmarks/pernix-bench --pernix-suite=scaling --pernix-threads=1,2,4,8 \
   --benchmark_filter='.*openmp.*' --benchmark_min_time=1s

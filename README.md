@@ -245,7 +245,8 @@ meson test -C build-fortran --suite fortran --print-errorlogs
 ```
 
 The modules in `bindings/fortran/src` expose dispatcher creation and destruction plus f32 and f64 compression and
-decompression entry points.
+decompression entry points. They can be built and used by in-tree tests and examples; installing the Fortran binding
+library and module files is deferred.
 
 ## Building
 
@@ -300,7 +301,6 @@ compiled implementations. Runtime CPU and OS state checks determine which compil
 | `BUILD_TESTING` | `-Dtests=enabled` or `disabled` |
 | `PERNIX_ENABLE_EXAMPLES` | `-Dexamples=true` or `false` |
 | `PERNIX_ENABLE_INSTALL` | `-Dinstall=true` or `false` |
-| `PERNIX_ENABLE_INSTALL_CONSUMER_TESTS` | `-Dinstall_consumer_tests=enabled` |
 | `PERNIX_ENABLE_FORTRAN_BINDINGS` | `-Dfortran=enabled` |
 | `PERNIX_ENABLE_X86_64` | `-Dx86_64=enabled`, `disabled`, or `auto` |
 | `PERNIX_ENABLE_X86_64_AVX2` | `-Dx86_avx2=enabled`, `disabled`, or `auto` |
@@ -318,16 +318,14 @@ Install into a staging directory with:
 meson install -C build --destdir /path/to/stage
 ```
 
-The package installs public headers, the library, `pernix.pc` and `pernix-header-only.pc`. If Fortran is enabled, it also
-installs the Fortran binding library, module files, and `pernix-fortran.pc`. Validate an isolated install with
-`-Dinstall_consumer_tests=enabled`.
+Installation provides public headers, the library, `pernix.pc`, and `pernix-header-only.pc`. Fortran bindings can be
+built locally with `-Dfortran=enabled`; installing their library and module files is deferred.
 
 For `pkg-config` consumers:
 
 ```bash
 cc app.c $(pkg-config --cflags --libs pernix)
 c++ -std=c++20 app.cpp $(pkg-config --cflags --libs pernix-header-only)
-gfortran app.f90 $(pkg-config --cflags --libs pernix-fortran)
 ```
 
 For a Meson subproject, use the dependency exported by the subproject:

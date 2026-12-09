@@ -41,6 +41,8 @@
 /meson-private/
 /meson-logs/
 /subprojects/packagecache/
+/subprojects/benchmark-*/
+/subprojects/.wraplock
 /subprojects/gtest-*/
 /subprojects/gmock-*/
 compile_commands.json

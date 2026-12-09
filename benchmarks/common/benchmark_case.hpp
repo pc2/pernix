@@ -1,0 +1,63 @@
+#ifndef PERNIX_BENCHMARKS_COMMON_BENCHMARK_CASE_HPP
+#define PERNIX_BENCHMARKS_COMMON_BENCHMARK_CASE_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <type_traits>
+
+#include <validation/capabilities.hpp>
+#include <validation/execution.hpp>
+#include <validation/operations.hpp>
+#include <validation/registry.hpp>
+#include <validation/workload.hpp>
+
+#include "config.hpp"
+
+namespace pernix::benchmarks {
+struct BenchmarkCase {
+    const validation::BackendDescriptor* backend = nullptr;
+    validation::Operation operation              = validation::Operation::Compress;
+    validation::ValueType value_type             = validation::ValueType::Float32;
+    validation::SignMode sign_mode               = validation::SignMode::NotApplicable;
+    validation::ExecutionPolicy execution_policy = validation::ExecutionPolicy::Sequential;
+    MeasurementMode measurement_mode             = MeasurementMode::Kernel;
+    validation::Distribution distribution        = validation::Distribution::Uniform;
+    std::uint8_t bit_width                       = 1;
+    std::uint32_t block_bytes                    = 64;
+    WorkloadSize size{};
+    std::uint64_t seed         = 0;
+    unsigned requested_threads = 1;
+};
+
+template <typename FloatT>
+std::optional<validation::Workload> case_workload(const BenchmarkCase& benchmark_case) noexcept {
+    static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
+    return validation::make_workload(benchmark_case.operation, benchmark_case.bit_width, benchmark_case.block_bytes, sizeof(FloatT),
+                                     benchmark_case.size.bytes, benchmark_case.size.single_block);
+}
+
+inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
+    std::string name = "cpu/" + std::string(benchmark_case.backend->name) + "/" +
+                       std::string(validation::operation_name(benchmark_case.operation)) + "/" +
+                       std::string(measurement_mode_name(benchmark_case.measurement_mode));
+    if (validation::uses_float_values(benchmark_case.operation)) {
+        name += "/" + std::string(validation::value_type_name(benchmark_case.value_type));
+    }
+    if (benchmark_case.operation == validation::Operation::Pack || benchmark_case.operation == validation::Operation::Unpack) {
+        name += "/" + std::string(validation::value_type_name(benchmark_case.value_type));
+    }
+    if (benchmark_case.operation == validation::Operation::Decompress || benchmark_case.operation == validation::Operation::Dequantize) {
+        name += "/" + std::string(validation::sign_mode_name(benchmark_case.sign_mode));
+    }
+    name += "/bits:" + std::to_string(benchmark_case.bit_width) + "/block:" + std::to_string(benchmark_case.block_bytes) +
+            "/size:" + benchmark_case.size.name() + "/" + std::string(validation::execution_policy_name(benchmark_case.execution_policy));
+    if (benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp) {
+        name += "/threads:" + std::to_string(benchmark_case.requested_threads);
+    }
+    return name;
+}
+}  // namespace pernix::benchmarks
+
+#endif  // PERNIX_BENCHMARKS_COMMON_BENCHMARK_CASE_HPP

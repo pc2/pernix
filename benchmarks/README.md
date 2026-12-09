@@ -134,9 +134,11 @@ pack/unpack tests. Anchored example filters:
 
 ```bash
 build-bench/benchmarks/pernix-bench \
-  --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:67108864/sequential/real_time$'
+  --pernix-suite=standard \
+  --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:262144/sequential/real_time$'
 
 build-bench/benchmarks/pernix-bench \
+  --pernix-suite=standard \
   --benchmark_filter='^cpu/scalar/decompress/api/f32/unsigned/.*'
 
 build-bench-openmp/benchmarks/pernix-bench --pernix-suite=scaling --pernix-threads=1,2,4,8 \
@@ -186,12 +188,14 @@ the host:
 ```bash
 perf stat -e cycles,instructions,branches,branch-misses,cache-references,cache-misses \
   build-profile/benchmarks/pernix-bench \
-  --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:67108864/sequential/real_time$' \
+  --pernix-suite=standard \
+  --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:262144/sequential/real_time$' \
   --benchmark_min_time=3s
 
 perf record -g --call-graph dwarf -- \
   build-profile/benchmarks/pernix-bench \
-  --benchmark_filter='^cpu/x86-avx2/decompress/kernel/f32/signed/bits:12/block:64/size:67108864/sequential/real_time$' \
+  --pernix-suite=standard \
+  --benchmark_filter='^cpu/x86-avx2/decompress/kernel/f32/signed/bits:12/block:64/size:262144/sequential/real_time$' \
   --benchmark_min_time=3s
 perf report
 perf annotate

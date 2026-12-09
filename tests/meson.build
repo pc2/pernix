@@ -60,15 +60,3 @@ foreach c_api_test : [
   )
   test(c_api_test[0], test_exe, suite: ['c-api', 'contract'])
 endforeach
-
-if get_option('install_consumer_tests').enabled()
-  python = import('python').find_installation('python3')
-  install_consumer_script = files('install/run-consumer-tests.py')
-  test(
-    'pernix-installed-consumers',
-    python,
-    args: [install_consumer_script, meson.project_build_root(), meson.current_source_dir()],
-    suite: ['integration', 'install'],
-    timeout: 240,
-  )
-endif

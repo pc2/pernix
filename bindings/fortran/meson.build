@@ -3,34 +3,12 @@ pernix_fortran_lib = library(
   'pernix_bindings_fortran',
   fortran_sources,
   dependencies: pernix_dep,
-  install: get_option('install'),
-  install_dir: get_option('libdir'),
+  install: false,
 )
 pernix_fortran_dep = declare_dependency(
   link_with: pernix_fortran_lib,
   dependencies: pernix_dep,
 )
-
-if get_option('install')
-  fs = import('fs')
-  fortran_module_dir = meson.current_build_dir() / (fs.name(pernix_fortran_lib.full_path()) + '.p')
-  meson.add_install_script(
-    python3,
-    files('install_modules.py'),
-    fortran_module_dir,
-    get_option('includedir') / 'pernix' / 'fortran',
-  )
-  pkgconfig = import('pkgconfig')
-  pkgconfig.generate(
-    pernix_fortran_lib,
-    name: 'PERNIX Fortran bindings',
-    filebase: 'pernix-fortran',
-    description: 'PERNIX Fortran bindings',
-    version: meson.project_version(),
-    requires: 'pernix',
-    subdirs: 'pernix/fortran',
-  )
-endif
 
 if not get_option('tests').disabled()
   fortran_test_dependencies = [pernix_fortran_dep]

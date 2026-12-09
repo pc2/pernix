@@ -392,4 +392,8 @@ available optimized backend. Use `PERNIX_BACKEND_FALLBACK` when deterministic po
 important
 than backend selection.
 
-A separate benchmark framework exists at <https://github.com/pc2/pernix-benchmark>.
+The recommended benchmark framework is integrated into this repository and uses Google Benchmark, Meson, shared
+capability filtering, deterministic validation data, JSON metadata, and optional OpenMP measurement. See
+[benchmarks/README.md](benchmarks/README.md) for builds, suites, filters, profiling, and Slurm instructions. The
+separate [historical benchmark repository](https://github.com/pc2/pernix-benchmark) is retained for reproducing prior
+research results; it is not a dependency of the in-tree framework.

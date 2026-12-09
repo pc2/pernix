@@ -26,6 +26,18 @@ endif
 
 subdir('src')
 
+openmp_enabled = false
+openmp_dependencies = []
+if not get_option('benchmarks').disabled() and not get_option('openmp').disabled()
+  openmp_dep = dependency('openmp', language: 'cpp', required: get_option('openmp'))
+  if openmp_dep.found()
+    openmp_enabled = true
+    openmp_dependencies += [openmp_dep]
+  endif
+endif
+
+subdir('validation')
+
 if fortran_enabled
   subdir('bindings/fortran')
 endif
@@ -38,6 +50,10 @@ if not get_option('tests').disabled()
   subdir('tests')
 endif
 
+if not get_option('benchmarks').disabled()
+  subdir('benchmarks')
+endif
+
 summary({
   'Project version': meson.project_version(),
   'Target architecture': host_arch,
@@ -48,6 +64,8 @@ summary({
   'Compiled backends': ', '.join(compiled_backends),
   'Runtime backend support': 'checked against CPU, OS state, and codec capabilities',
   'Tests': not get_option('tests').disabled(),
+  'Benchmarks': not get_option('benchmarks').disabled(),
+  'OpenMP benchmark execution': openmp_enabled,
   'Examples': get_option('examples'),
   'Fortran': fortran_enabled,
   'LTO': get_option('b_lto'),

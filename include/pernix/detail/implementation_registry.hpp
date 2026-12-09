@@ -4,6 +4,8 @@
 #include <pernix/detail/cpu_features.hpp>
 #include <pernix/dispatch/select.h>
 
+#include <array>
+#include <initializer_list>
 #include <string_view>
 #include <type_traits>
 
@@ -30,24 +32,90 @@ enum CpuFeature : u32 {
     CpuSve2       = 1U << 8U,
 };
 
-enum BackendCapability : u8 {
-    CapabilityF32           = 1U << 0U,
-    CapabilityF64           = 1U << 1U,
-    CapabilityCompression   = 1U << 2U,
-    CapabilityDecompression = 1U << 3U,
-    CapabilityBatch         = 1U << 4U,
+enum BackendCapability : u16 {
+    CapabilityF32            = 1U << 0U,
+    CapabilityF64            = 1U << 1U,
+    CapabilityCompression    = 1U << 2U,
+    CapabilityDecompression  = 1U << 3U,
+    CapabilityBatch          = 1U << 4U,
+    CapabilityQuantization   = 1U << 5U,
+    CapabilityDequantization = 1U << 6U,
+    CapabilityPacking        = 1U << 7U,
+    CapabilityUnpacking      = 1U << 8U,
+    CapabilitySignedValues   = 1U << 9U,
+    CapabilityUnsignedValues = 1U << 10U,
+    CapabilityThreadSafe     = 1U << 11U,
 };
 
 struct CodecCapabilities {
     u8 min_bit_width;
     u8 max_bit_width;
     u16 block_size_mask;
-    u8 operations_and_types;
+    u16 operations_and_types;
+    std::array<u16, 33> compression_block_sizes_by_width;
+    std::array<u16, 33> decompression_block_sizes_by_width;
 };
 
 inline constexpr u16 kSupportedBlockSizeMask = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U) | (1U << 4U);
-inline constexpr u8 kCodecCapabilities = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression | CapabilityBatch;
-inline constexpr u8 kDecompressionCapabilities = CapabilityF32 | CapabilityF64 | CapabilityDecompression | CapabilityBatch;
+inline constexpr u16 kCodecCapabilities      = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression |
+                                          CapabilityBatch | CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
+inline constexpr u16 kDecompressionCapabilities = CapabilityF32 | CapabilityF64 | CapabilityDecompression | CapabilityBatch |
+                                                  CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
+
+constexpr std::array<u16, 33> all_width_block_masks(const u16 block_mask) noexcept {
+    std::array<u16, 33> masks{};
+    for (usize bits = 1; bits < masks.size(); ++bits) {
+        masks[bits] = block_mask;
+    }
+    return masks;
+}
+
+constexpr u16 block_size_bit(const u32 block_size) noexcept {
+    switch (block_size) {
+        case 64:
+            return 1U << 0U;
+        case 128:
+            return 1U << 1U;
+        case 256:
+            return 1U << 2U;
+        case 512:
+            return 1U << 3U;
+        case 1024:
+            return 1U << 4U;
+        default:
+            return 0;
+    }
+}
+
+constexpr bool avx2_compression_store_fits(const u8 bit_width, const u32 block_size) noexcept {
+    if (bit_width == 0) {
+        return false;
+    }
+    const u32 values              = (block_size * 8U) / bit_width;
+    const u32 iterations          = values / 8U;
+    const u32 remainder           = values % 8U;
+    const u32 full_store_bytes    = ((static_cast<u32>(bit_width) + 3U) / 4U) * 4U;
+    const u64 last_full_store_end = iterations == 0 ? 0U : static_cast<u64>(iterations - 1U) * bit_width + full_store_bytes;
+    const u64 tail_store_end      = static_cast<u64>(iterations) * bit_width + ((static_cast<u64>(bit_width) * remainder + 7U) / 8U);
+    return last_full_store_end <= block_size && tail_store_end <= block_size;
+}
+
+constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const u16 operations_and_types) noexcept {
+    auto compress_masks   = all_width_block_masks(kSupportedBlockSizeMask);
+    auto decompress_masks = all_width_block_masks(kSupportedBlockSizeMask);
+    if (backend == Backend::X86Avx2) {
+        for (u8 bits = 1; bits <= 24; ++bits) {
+            u16 supported_blocks = 0;
+            for (const u32 block_size : {64U, 128U, 256U, 512U, 1024U}) {
+                if (avx2_compression_store_fits(bits, block_size)) {
+                    supported_blocks |= block_size_bit(block_size);
+                }
+            }
+            compress_masks[bits] = supported_blocks;
+        }
+    }
+    return {1, 24, kSupportedBlockSizeMask, operations_and_types, compress_masks, decompress_masks};
+}
 
 struct BackendDescriptor {
     Backend backend;
@@ -64,12 +132,12 @@ struct BackendDescriptor {
     SelectDecompressBlocksF64 decompress_blocks_f64;
 };
 
-#define PERNIX_BACKEND_DESCRIPTOR(BACKEND, PREFIX, NAME, FEATURES, CAPABILITIES)                                                        \
-    BackendDescriptor {                                                                                                                 \
-        Backend::BACKEND, NAME, FEATURES, {1, 24, kSupportedBlockSizeMask, CAPABILITIES}, &select_##PREFIX##_compress_block_f32,        \
-            &select_##PREFIX##_compress_blocks_f32, &select_##PREFIX##_compress_block_f64, &select_##PREFIX##_compress_blocks_f64,      \
-            &select_##PREFIX##_decompress_block_f32, &select_##PREFIX##_decompress_blocks_f32, &select_##PREFIX##_decompress_block_f64, \
-            &select_##PREFIX##_decompress_blocks_f64                                                                                    \
+#define PERNIX_BACKEND_DESCRIPTOR(BACKEND, PREFIX, NAME, FEATURES, CAPABILITIES)                                                          \
+    BackendDescriptor {                                                                                                                   \
+        Backend::BACKEND, NAME, FEATURES, make_codec_capabilities(Backend::BACKEND, CAPABILITIES), &select_##PREFIX##_compress_block_f32, \
+            &select_##PREFIX##_compress_blocks_f32, &select_##PREFIX##_compress_block_f64, &select_##PREFIX##_compress_blocks_f64,        \
+            &select_##PREFIX##_decompress_block_f32, &select_##PREFIX##_decompress_blocks_f32, &select_##PREFIX##_decompress_block_f64,   \
+            &select_##PREFIX##_decompress_blocks_f64                                                                                      \
     }
 
 inline constexpr BackendDescriptor kBackendDescriptors[] = {
@@ -156,7 +224,7 @@ constexpr const BackendDescriptor* find_backend(const Backend backend) noexcept 
 
 constexpr bool supports(const BackendDescriptor& descriptor, const CpuFeatures& features) noexcept {
     const u32 detected             = cpu_feature_mask(features);
-    const u8 required_operations   = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression | CapabilityBatch;
+    const u16 required_operations  = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression | CapabilityBatch;
     const bool runtime_supported   = (detected & descriptor.required_cpu_features) == descriptor.required_cpu_features;
     const bool operation_supported = (descriptor.capabilities.operations_and_types & required_operations) == required_operations;
     return runtime_supported && operation_supported;
@@ -172,6 +240,16 @@ constexpr bool supports_block_size(const BackendDescriptor& descriptor, const u3
     }
     const u32 bit = block_size == 64 ? 0U : (block_size == 128 ? 1U : (block_size == 256 ? 2U : (block_size == 512 ? 3U : 4U)));
     return (descriptor.capabilities.block_size_mask & (1U << bit)) != 0;
+}
+
+constexpr bool supports_operation_block_size(const BackendDescriptor& descriptor, const bool compression, const u8 bit_width,
+                                             const u32 block_size) noexcept {
+    if (!supports_bit_width(descriptor, bit_width) || !supports_block_size(descriptor, block_size)) {
+        return false;
+    }
+    const u16 block_mask = compression ? descriptor.capabilities.compression_block_sizes_by_width[bit_width]
+                                       : descriptor.capabilities.decompression_block_sizes_by_width[bit_width];
+    return (block_mask & block_size_bit(block_size)) != 0;
 }
 
 inline pernix_status resolve(const Backend requested, Backend* resolved) noexcept {

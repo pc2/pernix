@@ -63,7 +63,9 @@ pernix_dep = declare_dependency(
   include_directories: project_include,
   link_with: pernix_lib,
   dependencies: backend_dependencies,
-  compile_args: compiled_definitions,
+  # Propagate availability metadata without propagating ISA compiler flags. Consumers can inspect
+  # the same backend registry as the library while compiling for the baseline architecture.
+  compile_args: compiled_definitions + backend_definitions,
 )
 
 header_only_args = []

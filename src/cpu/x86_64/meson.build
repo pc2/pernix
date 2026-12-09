@@ -1,0 +1,82 @@
+x86_parent_option = get_option('x86_64')
+if x86_parent_option.enabled() and host_arch != 'x86_64'
+  error('x86_64=enabled requires an x86-64 target')
+endif
+x86_enabled = host_arch == 'x86_64' and not x86_parent_option.disabled()
+
+if not x86_enabled
+  foreach option_name : ['x86_avx2', 'x86_bmi2', 'x86_avx512_vbmi']
+    if get_option(option_name).enabled()
+      error(option_name + '=enabled requires x86_64=enabled on an x86-64 target')
+    endif
+  endforeach
+endif
+
+if not x86_enabled
+  subdir_done()
+endif
+
+avx2_option = get_option('x86_avx2')
+avx2_flag = cpp_compiler.get_id() == 'msvc' ? '/arch:AVX2' : '-mavx2'
+avx2_supported = cpp_compiler.has_argument(avx2_flag)
+if avx2_option.enabled() and not avx2_supported
+  error('x86_avx2=enabled but the C++ compiler does not support ' + avx2_flag)
+endif
+avx2_enabled = not avx2_option.disabled() and avx2_supported
+if avx2_enabled
+  avx2_target = static_library(
+    '_pernix_x86_avx2',
+    files('avx2/avx2_compression.cpp', 'avx2/avx2_decompression.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_LIB=1', '-DPERNIX_BUILD_X86_AVX2=1', avx2_flag],
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx2_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX2=1']
+  compiled_backends += ['x86-avx2']
+endif
+
+bmi2_option = get_option('x86_bmi2')
+bmi2_flags = cpp_compiler.get_id() == 'msvc' ? ['/arch:AVX2'] : ['-mavx2', '-mbmi2']
+bmi2_supported = cpp_compiler.has_multi_arguments(bmi2_flags)
+if bmi2_option.enabled() and not bmi2_supported
+  error('x86_bmi2=enabled but the C++ compiler does not support the required AVX2 and BMI2 flags')
+endif
+bmi2_enabled = not bmi2_option.disabled() and bmi2_supported
+if bmi2_enabled
+  bmi2_target = static_library(
+    '_pernix_x86_bmi2',
+    files('bmi2/bmi2_compression.cpp', 'bmi2/bmi2_decompression.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_LIB=1', '-DPERNIX_BUILD_X86_BMI2=1'] + bmi2_flags,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [bmi2_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_BMI2=1']
+  compiled_backends += ['x86-bmi2']
+endif
+
+avx512_option = get_option('x86_avx512_vbmi')
+avx512_flags = cpp_compiler.get_id() == 'msvc' ? ['/arch:AVX512'] : [
+  '-mavx512f', '-mavx512dq', '-mavx512bw', '-mavx512vl', '-mavx512vbmi',
+]
+avx512_supported = cpp_compiler.has_multi_arguments(avx512_flags)
+if avx512_option.enabled() and not avx512_supported
+  error('x86_avx512_vbmi=enabled but the C++ compiler does not support the required AVX-512 flags')
+endif
+avx512_enabled = not avx512_option.disabled() and avx512_supported
+if avx512_enabled
+  avx512_target = static_library(
+    '_pernix_x86_avx512_vbmi',
+    files('avx512vbmi/avx512vbmi_compression.cpp', 'avx512vbmi/avx512vbmi_decompression.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_LIB=1', '-DPERNIX_BUILD_X86_AVX512_VBMI=1'] + avx512_flags,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx512_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX512_VBMI=1']
+  compiled_backends += ['x86-avx512-vbmi']
+endif

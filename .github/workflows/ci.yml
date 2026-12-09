@@ -57,6 +57,9 @@ jobs:
           -Dinstall=true
           -Dx86_avx2=enabled -Dx86_bmi2=enabled
 
+      - name: Confirm benchmark dependency remains optional
+        run: test ! -d subprojects/benchmark-1.8.4
+
       - name: Build
         run: meson compile -C build
 
@@ -227,3 +230,74 @@ jobs:
 
       - name: Test
         run: meson test -C build-fortran --print-errorlogs
+
+  benchmark-smoke:
+    name: benchmark ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-openmp
+            cc: gcc
+            cxx: g++
+            openmp: enabled
+            x86_64: enabled
+          - name: clang-sequential
+            cc: clang
+            cxx: clang++
+            openmp: disabled
+            x86_64: enabled
+          - name: fallback-only
+            cc: gcc
+            cxx: g++
+            openmp: disabled
+            x86_64: disabled
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libgtest-dev libomp-dev ccache gcc g++ clang
+
+      - name: Configure benchmark build
+        env:
+          CC: ccache ${{ matrix.cc }}
+          CXX: ccache ${{ matrix.cxx }}
+        run: >-
+          meson setup build-bench --buildtype=release -Dbenchmarks=enabled -Dtests=enabled
+          -Dopenmp=${{ matrix.openmp }} -Dx86_64=${{ matrix.x86_64 }} -Darm64=disabled
+
+      - name: Build benchmark and tests
+        run: meson compile -C build-bench -j 2
+
+      - name: Run framework tests
+        run: meson test -C build-bench --suite unit --print-errorlogs
+
+      - name: Run registered Meson smoke benchmark
+        run: meson test -C build-bench --benchmark --print-errorlogs
+
+      - name: List benchmark cases
+        run: |
+          build-bench/benchmarks/pernix-bench \
+            --pernix-suite=smoke --pernix-bits=12 --pernix-sizes=4096 \
+            --benchmark_list_tests=true > "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '^cpu/scalar/compress/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '^cpu/scalar/decompress/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+
+      - name: Run benchmark and validate JSON metadata and counters
+        env:
+          OPENMP_MODE: ${{ matrix.openmp }}
+        run: |
+          thread_args=()
+          if [[ "$OPENMP_MODE" == "enabled" ]]; then
+            thread_args=(--pernix-threads=1,2)
+          fi
+          build-bench/benchmarks/pernix-bench \
+            --pernix-suite=smoke --pernix-bits=12 --pernix-sizes=4096 "${thread_args[@]}" \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1 \
+            --benchmark_filter='.*' \
+            --benchmark_out="$RUNNER_TEMP/pernix-benchmark.json" --benchmark_out_format=json
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); b=[x for x in d["benchmarks"] if x.get("run_type")=="iteration"]; c=d["context"]; assert b; assert len(b)==len(d["benchmarks"]); assert all(not x.get("error_occurred") and not x.get("skipped") for x in b); assert all(k in c for k in ("compiler", "git_commit", "cpu_model", "backend_registry", "dataset_seed")); assert all(k in b[0] for k in ("values_per_second", "blocks_per_second", "ns_per_value", "logical_GiB_per_second", "input_GiB_per_second", "output_GiB_per_second", "actual_threads")); assert any("compress" in x["name"] for x in b); assert any("decompress" in x["name"] for x in b)' "$RUNNER_TEMP/pernix-benchmark.json"

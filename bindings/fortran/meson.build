@@ -16,7 +16,7 @@ if get_option('install')
   fortran_module_dir = meson.current_build_dir() / (fs.name(pernix_fortran_lib.full_path()) + '.p')
   meson.add_install_script(
     python3,
-    files('../../packaging/install_fortran_modules.py'),
+    files('install_modules.py'),
     fortran_module_dir,
     get_option('includedir') / 'pernix' / 'fortran',
   )

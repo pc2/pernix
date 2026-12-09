@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ clang cmake
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ clang
 
       - name: Cache ccache
         uses: actions/cache@v6
@@ -75,7 +75,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ cmake
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
 
       - name: Show runner CPU
         run: |
@@ -116,7 +116,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ cmake
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
 
       - name: Configure
         env:
@@ -182,7 +182,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ cmake
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
 
       - name: Configure
         env:
@@ -209,7 +209,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ gfortran cmake
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ gfortran
 
       - name: Configure
         env:

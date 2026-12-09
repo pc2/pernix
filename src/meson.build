@@ -118,32 +118,3 @@ if get_option('install')
     extra_cflags: header_only_args,
   )
 endif
-
-if get_option('install')
-  cmake_package_dir = get_option('libdir') / 'cmake' / 'pernix'
-  cmake_data = configuration_data()
-  prefix_relative_parts = []
-  foreach _libdir_component : get_option('libdir').split('/')
-    if _libdir_component not in ['', '.']
-      prefix_relative_parts += ['..']
-    endif
-  endforeach
-  prefix_relative_parts += ['..', '..']
-  cmake_data.set('PERNIX_VERSION', meson.project_version())
-  cmake_data.set('PERNIX_PREFIX_RELATIVE', '/'.join(prefix_relative_parts))
-  cmake_data.set('PERNIX_INCLUDEDIR', get_option('includedir'))
-  cmake_data.set('PERNIX_LIBDIR', get_option('libdir'))
-  cmake_data.set('PERNIX_SHARED', get_option('default_library') == 'shared' ? 'TRUE' : 'FALSE')
-  configure_file(
-    input: '../packaging/cmake/pernixConfig.cmake.in',
-    output: 'pernixConfig.cmake',
-    configuration: cmake_data,
-    install_dir: cmake_package_dir,
-  )
-  configure_file(
-    input: '../packaging/cmake/pernixConfigVersion.cmake.in',
-    output: 'pernixConfigVersion.cmake',
-    configuration: cmake_data,
-    install_dir: cmake_package_dir,
-  )
-endif

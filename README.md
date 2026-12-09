@@ -286,9 +286,6 @@ meson setup build-sanitize --buildtype=debug -Db_sanitize=address,undefined
 meson setup build-coverage --buildtype=debug -Db_coverage=true
 meson setup build-lto --buildtype=release -Db_lto=true
 meson setup build-profile --buildtype=debugoptimized -Dprofiling=true
-
-# Generate and install Doxygen HTML documentation
-meson setup build-docs -Ddocs=enabled -Dinstall_docs=true
 ```
 
 Architecture options are feature options with `enabled`, `disabled`, and `auto` values. `enabled` requires compiler and
@@ -312,7 +309,6 @@ compiled implementations. Runtime CPU and OS state checks determine which compil
 | `PERNIX_ENABLE_ARM64` | `-Darm64=enabled`, `disabled`, or `auto` |
 | `PERNIX_ENABLE_ARM64_NEON` | `-Darm64_neon=enabled`, `disabled`, or `auto` |
 | `PERNIX_ENABLE_ARM64_SVE2` | `-Darm64_sve2=enabled`, `disabled`, or `auto` |
-| `PERNIX_ENABLE_DOCS` / `PERNIX_INSTALL_DOCS` | `-Ddocs=enabled -Dinstall_docs=true` |
 | `PERNIX_ENABLE_LTO` | Meson's `-Db_lto=true` |
 | `PERNIX_ENABLE_SANITIZER_ADDRESS` / `..._UNDEFINED` | Meson's `-Db_sanitize=address`, `undefined`, or `address,undefined` |
 
@@ -322,10 +318,9 @@ Install into a staging directory with:
 meson install -C build --destdir /path/to/stage
 ```
 
-The package installs public headers, the library, `pernix.pc` and `pernix-header-only.pc`, plus a minimal CMake package
-configuration for existing consumers. If Fortran is enabled, it also installs the Fortran binding library, module files,
-and `pernix-fortran.pc`. It remains a Meson project; the CMake files are package interoperability files only. Validate an
-isolated install with `-Dinstall_consumer_tests=enabled`.
+The package installs public headers, the library, `pernix.pc` and `pernix-header-only.pc`. If Fortran is enabled, it also
+installs the Fortran binding library, module files, and `pernix-fortran.pc`. Validate an isolated install with
+`-Dinstall_consumer_tests=enabled`.
 
 For `pkg-config` consumers:
 
@@ -342,15 +337,8 @@ pernix_project = subproject('pernix')
 pernix_dep = pernix_project.get_variable('pernix_dep')
 ```
 
-CMake consumers that use the compatibility package can still write:
-
-```cmake
-find_package(pernix CONFIG REQUIRED)
-target_link_libraries(my_target PRIVATE pernix::pernix)
-```
-
-`pernix::pernix_header_only` selects the header-only target. C++ consumers need C++20. The header-only target does not
-link the compiled library; the compiled target propagates `PERNIX_USE_COMPILED_LIB` and links the library.
+The header-only pkg-config target does not link the compiled library. The compiled target propagates
+`PERNIX_USE_COMPILED_LIB` and links the library.
 
 ### Direct typed C++ API
 

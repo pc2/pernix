@@ -4,8 +4,6 @@ option('install', type: 'boolean', value: true, description: 'Install libraries,
 option('install_consumer_tests', type: 'feature', value: 'disabled', description: 'Validate isolated installed consumers')
 option('test_block_size', type: 'combo', choices: ['64', '128', '256', '512', '1024'], value: '64', description: 'Block size used by the GoogleTest matrix')
 option('fortran', type: 'feature', value: 'disabled', description: 'Build the optional Fortran bindings')
-option('docs', type: 'feature', value: 'disabled', description: 'Generate API documentation with Doxygen')
-option('install_docs', type: 'boolean', value: false, description: 'Install generated API documentation')
 
 option('x86_64', type: 'feature', value: 'auto', description: 'Enable x86-64 architecture-specific backends')
 option('x86_avx2', type: 'feature', value: 'auto', description: 'Enable the AVX2 backend when supported by the target compiler')

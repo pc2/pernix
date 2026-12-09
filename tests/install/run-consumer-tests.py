@@ -23,16 +23,14 @@ def main() -> int:
     build_dir = Path(sys.argv[1]).resolve()
     source_dir = Path(sys.argv[2]).resolve()
     meson = shutil.which("meson")
-    cmake = shutil.which("cmake")
     pkg_config = shutil.which("pkg-config")
-    if not meson or not cmake or not pkg_config:
-        raise SystemExit("meson, cmake, and pkg-config are required for installed-consumer tests")
+    if not meson or not pkg_config:
+        raise SystemExit("meson and pkg-config are required for installed-consumer tests")
 
     with tempfile.TemporaryDirectory(prefix="pernix-install-consumer-") as temp_name:
         temp = Path(temp_name)
         destdir = temp / "stage"
         prefix = destdir / "usr" / "local"
-        consumer_build = temp / "cmake-consumer"
 
         run([meson, "install", "-C", str(build_dir), "--no-rebuild", "--destdir", str(destdir)])
         if not (prefix / "include/pernix/pernix.hpp").is_file():
@@ -45,16 +43,6 @@ def main() -> int:
         env["PKG_CONFIG_SYSROOT_DIR"] = str(destdir)
         library_dirs = sorted({p.parent for p in prefix.rglob("libpernix.so*")})
         env["LD_LIBRARY_PATH"] = os.pathsep.join([str(p) for p in library_dirs] + [env.get("LD_LIBRARY_PATH", "")])
-
-        run([
-            cmake,
-            "-S", str(source_dir / "install_consumer"),
-            "-B", str(consumer_build),
-            f"-DCMAKE_PREFIX_PATH={prefix}",
-            "-DCMAKE_BUILD_TYPE=Release",
-        ], env=env)
-        run([cmake, "--build", str(consumer_build), "--parallel", "2"], env=env)
-        run(["ctest", "--test-dir", str(consumer_build), "--output-on-failure"], env=env)
 
         c_flags = shlex.split(subprocess.check_output([pkg_config, "--static", "--cflags", "--libs", "pernix"], env=env, text=True))
         c_source = source_dir / "install_consumer" / "main.c"

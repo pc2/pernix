@@ -24,12 +24,6 @@ elif fortran_option.auto()
   fortran_enabled = add_languages('fortran', native: false, required: false)
 endif
 
-if get_option('install_docs') and get_option('docs').disabled()
-  error('install_docs=true requires docs=enabled')
-endif
-if get_option('install_docs') and not get_option('install')
-  error('install_docs=true requires install=true')
-endif
 if get_option('install_consumer_tests').enabled() and not get_option('install')
   error('install_consumer_tests=enabled requires install=true')
 endif
@@ -60,41 +54,6 @@ if get_option('examples')
   subdir('examples')
 endif
 
-if not get_option('docs').disabled()
-  if not python3.found()
-    error('Python 3 is required to generate documentation')
-  endif
-  docs_required = get_option('docs').enabled() or get_option('install_docs')
-  doxygen = find_program('doxygen', required: docs_required)
-  if doxygen.found()
-    docs_config_data = configuration_data()
-    docs_config_data.set('PERNIX_SOURCE_DIR', meson.current_source_dir())
-    docs_config_data.set('PERNIX_DOC_OUTPUT_DIR', meson.current_build_dir() / 'docs')
-    docs_config_data.set('PERNIX_VERSION', meson.project_version())
-    docs_config = configure_file(
-      input: 'packaging/Doxyfile.in',
-      output: 'Doxyfile',
-      configuration: docs_config_data,
-    )
-    docs_target = custom_target(
-      'pernix-docs',
-      input: docs_config,
-      output: 'pernix-docs.html',
-      command: [python3, files('packaging/build_docs.py'), doxygen, '@INPUT@', '@OUTPUT@'],
-      build_by_default: get_option('docs').enabled() or get_option('install_docs'),
-      console: true,
-    )
-    if get_option('install_docs')
-      meson.add_install_script(
-        python3,
-        files('packaging/install_docs.py'),
-        meson.current_build_dir() / 'docs/html',
-        get_option('datadir') / 'doc/pernix',
-      )
-    endif
-  endif
-endif
-
 if not get_option('tests').disabled()
   subdir('tests')
 endif
@@ -111,7 +70,6 @@ summary({
   'Tests': not get_option('tests').disabled(),
   'Examples': get_option('examples'),
   'Fortran': fortran_enabled,
-  'Documentation': not get_option('docs').disabled(),
   'LTO': get_option('b_lto'),
   'Sanitizers': get_option('b_sanitize'),
   'Coverage': get_option('b_coverage'),

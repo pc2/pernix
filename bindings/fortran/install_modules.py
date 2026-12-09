@@ -11,7 +11,7 @@ import sys
 
 def main() -> int:
     if len(sys.argv) != 3:
-        raise SystemExit("usage: install_fortran_modules.py SOURCE_DIR RELATIVE_DESTINATION")
+        raise SystemExit("usage: install_modules.py SOURCE_DIR RELATIVE_DESTINATION")
     source = Path(sys.argv[1])
     modules = [*source.glob("*.mod"), *source.glob("*.smod")]
     if not modules:

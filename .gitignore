@@ -35,24 +35,23 @@
 *.out
 *.app
 
-### CMake ###
-CMakeLists.txt.user
-CMakeCache.txt
-CMakeFiles
-CMakeScripts
-Testing
-Makefile
-cmake_install.cmake
-install_manifest.txt
+### Meson / Ninja ###
+/build/
+/build-*/
+/meson-private/
+/meson-logs/
+/subprojects/packagecache/
+/subprojects/gtest-*/
+/subprojects/gmock-*/
 compile_commands.json
-CTestTestfile.cmake
-_deps
+build.ninja
+.ninja_log
+.ninja_deps
 
-### CMake Patch ###
+# CMake package consumer builds use temporary directories outside this tree.
+CMakeLists.txt.user
 CMakeUserPresets.json
-
-# External projects
-*-prefix/
+cmake-build-*/
 
 ### JetBrains+all ###
 # Covers JetBrains IDEs: IntelliJ, RubyMine, PhpStorm, AppCode, PyCharm, CLion, Android Studio, WebStorm and Rider
@@ -96,9 +95,6 @@ CMakeUserPresets.json
 # .idea/modules
 # *.iml
 # *.ipr
-
-# CMake
-cmake-build-*/
 
 # Mongo Explorer plugin
 .idea/**/mongoSettings.xml
@@ -240,3 +236,7 @@ $RECYCLE.BIN/
 # Custom ignores
 .vscode/settings.json
 .devcontainer
+coverage/
+coverage.html
+coverage.xml
+gcovr-report/

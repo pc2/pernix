@@ -386,6 +386,8 @@ inline Kernel<KernelBlockF32Func> select_fallback_stdpar_compress_block_f32(cons
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -402,6 +404,8 @@ inline Kernel<KernelBlocksF32Func> select_fallback_stdpar_compress_blocks_f32(co
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -418,6 +422,8 @@ inline Kernel<KernelBlockF64Func> select_fallback_stdpar_compress_block_f64(cons
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -434,6 +440,8 @@ inline Kernel<KernelBlocksF64Func> select_fallback_stdpar_compress_blocks_f64(co
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -833,6 +841,9 @@ inline Kernel<KernelBlockF32Func> select_fallback_stdpar_decompress_block_f32(co
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
+    (void)sign_values;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -850,6 +861,9 @@ inline Kernel<KernelBlocksF32Func> select_fallback_stdpar_decompress_blocks_f32(
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
+    (void)sign_values;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -867,6 +881,9 @@ inline Kernel<KernelBlockF64Func> select_fallback_stdpar_decompress_block_f64(co
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
+    (void)sign_values;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }
@@ -884,6 +901,9 @@ inline Kernel<KernelBlocksF64Func> select_fallback_stdpar_decompress_blocks_f64(
             return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr};
     }
 #else
+    (void)bit_width;
+    (void)block_size;
+    (void)sign_values;
     return {PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION, nullptr};
 #endif
 }

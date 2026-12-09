@@ -1,16 +1,15 @@
-## Fortran bindings
+# Language bindings
 
-Fortran bindings for the library are provided in the `bindings/fortran` directory. Create one dispatcher with
-`pernix_dispatcher_create`, then pass that handle to `pernix_compress_block_f32`, `pernix_decompress_block_f32`, and the
-matching f64 variants. Release it with `pernix_dispatcher_destroy` when finished.
+## Fortran
 
-### Building the Fortran bindings
-
-To build the Fortran bindings, you need a Fortran compiler. Enable them from the main CMake build:
+The optional Fortran bindings require a Fortran compiler. Configure, build, and run their test with:
 
 ```bash
-cmake -S . -B build -DPERNIX_ENABLE_FORTRAN_BINDINGS=ON
-cmake --build build --config Release -j"$(nproc)"
+meson setup build-fortran --buildtype=release -Dfortran=enabled -Dtests=enabled -Dexamples=true
+meson compile -C build-fortran
+meson test -C build-fortran --suite fortran --print-errorlogs
 ```
 
-The `pernix_bindings_fortran_test` target performs one f32 64-byte block round trip through the Fortran modules.
+The Fortran modules in `fortran/src` bind to PERNIX's C ABI. They expose dispatcher creation/destruction and f32/f64
+compression and decompression. The `fortran/meson.build` file also adds the round-trip test and example when tests and
+examples are enabled.

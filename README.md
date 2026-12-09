@@ -235,118 +235,156 @@ Complete examples are in `examples/cpp`, `examples/c`, and `examples/fortran`.
 
 ## Fortran
 
-Fortran bindings are optional. Enable them with:
+The Fortran bindings are optional and require a Fortran compiler. They link through the same C ABI as other callers.
+Enable them, along with the Fortran test and example, with:
 
 ```bash
-cmake -S . -B build -DPERNIX_ENABLE_FORTRAN_BINDINGS=ON
+meson setup build-fortran --buildtype=release -Dfortran=enabled -Dtests=enabled -Dexamples=true
+meson compile -C build-fortran
+meson test -C build-fortran --suite fortran --print-errorlogs
 ```
 
-The modules in `bindings/fortran/src` bind directly to the C ABI names and expose dispatcher creation/destruction plus
-f32 and f64 compression and decompression entry points. The bindings do not yet install Fortran module files as a
-packaged Fortran SDK; they are meant for in-tree builds and examples.
+The modules in `bindings/fortran/src` expose dispatcher creation and destruction plus f32 and f64 compression and
+decompression entry points.
 
 ## Building
 
-Release build:
+PERNIX uses Meson and Ninja. On Debian or Ubuntu, install the build tools with:
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-cmake --build build --config Release -j"$(nproc)"
+sudo apt-get install meson ninja-build g++ gcc
 ```
 
-Common options:
-
-* `-DBUILD_SHARED_LIBS=OFF`: build a static library; shared is the default
-* `-DBUILD_TESTING=ON`: configure the test targets; tests are enabled by default
-* `-DPERNIX_ENABLE_EXAMPLES=ON`: build the C and C++ examples
-* `-DPERNIX_ENABLE_INSTALL=OFF`: skip install rules; installation is enabled by default
-* `-DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=ON`: add a CTest that installs the package and builds C/C++ consumers
-* `-DPERNIX_ENABLE_FORTRAN_BINDINGS=ON`: build the optional Fortran bindings and example
-* `-DPERNIX_ENABLE_X86_64=OFF`: disable all x86_64 optimized backends
-* `-DPERNIX_ENABLE_X86_64_AVX2=OFF`, `-DPERNIX_ENABLE_X86_64_BMI2=OFF`,
-  `-DPERNIX_ENABLE_X86_64_AVX512=ON`: select x86_64 backends
-* `-DPERNIX_ENABLE_ARM64=OFF`: disable all ARM64 optimized backends
-* `-DPERNIX_ENABLE_ARM64_NEON=OFF`, `-DPERNIX_ENABLE_ARM64_SVE2=ON`: select ARM64 backends
-* `-DPERNIX_ENABLE_LTO=ON`: enable link-time optimization
-* `-DPERNIX_ENABLE_SANITIZER_ADDRESS=ON` or `-DPERNIX_ENABLE_SANITIZER_UNDEFINED=ON`: enable a sanitizer
-* `-DPERNIX_ENABLE_DOCS=ON`: generate API documentation with Doxygen
-* `-DPERNIX_INSTALL_DOCS=ON`: install generated docs; requires docs and installation to be enabled
-
-Install:
+Configure the default release build, compile it, and run tests and examples:
 
 ```bash
-cmake --install build --prefix /path/to/prefix --config Release
+meson setup build --buildtype=release -Dtests=enabled -Dexamples=true
+meson compile -C build
+meson test -C build --print-errorlogs
 ```
 
-CMake consumers can use:
+GoogleTest is used when available. When it is missing, Meson can build its pinned WrapDB fallback; library-only builds do
+not fetch GoogleTest when configured with `-Dtests=disabled`.
+
+Common configurations:
+
+```bash
+# Static library (shared is the default)
+meson setup build-static --default-library=static
+
+# Portable fallback only
+meson setup build-fallback -Dx86_64=disabled -Darm64=disabled
+
+# Pick or require individual architecture backends
+meson setup build-isa -Dx86_avx2=enabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=disabled
+
+# Optional Fortran binding, tests, and example
+meson setup build-fortran -Dfortran=enabled -Dtests=enabled -Dexamples=true
+
+# Sanitizers, coverage, LTO, or profiling-friendly builds
+meson setup build-sanitize --buildtype=debug -Db_sanitize=address,undefined
+meson setup build-coverage --buildtype=debug -Db_coverage=true
+meson setup build-lto --buildtype=release -Db_lto=true
+meson setup build-profile --buildtype=debugoptimized -Dprofiling=true
+
+# Generate and install Doxygen HTML documentation
+meson setup build-docs -Ddocs=enabled -Dinstall_docs=true
+```
+
+Architecture options are feature options with `enabled`, `disabled`, and `auto` values. `enabled` requires compiler and
+target support; `auto` enables an implementation when it can be compiled for the target. The configuration summary lists
+compiled implementations. Runtime CPU and OS state checks determine which compiled implementation is safe to use.
+
+### Meson options mapped from CMake
+
+| Former CMake option | Meson option |
+|---|---|
+| `BUILD_SHARED_LIBS` | `--default-library=shared` or `static` |
+| `BUILD_TESTING` | `-Dtests=enabled` or `disabled` |
+| `PERNIX_ENABLE_EXAMPLES` | `-Dexamples=true` or `false` |
+| `PERNIX_ENABLE_INSTALL` | `-Dinstall=true` or `false` |
+| `PERNIX_ENABLE_INSTALL_CONSUMER_TESTS` | `-Dinstall_consumer_tests=enabled` |
+| `PERNIX_ENABLE_FORTRAN_BINDINGS` | `-Dfortran=enabled` |
+| `PERNIX_ENABLE_X86_64` | `-Dx86_64=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_X86_64_AVX2` | `-Dx86_avx2=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_X86_64_BMI2` | `-Dx86_bmi2=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_X86_64_AVX512` | `-Dx86_avx512_vbmi=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_ARM64` | `-Darm64=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_ARM64_NEON` | `-Darm64_neon=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_ARM64_SVE2` | `-Darm64_sve2=enabled`, `disabled`, or `auto` |
+| `PERNIX_ENABLE_DOCS` / `PERNIX_INSTALL_DOCS` | `-Ddocs=enabled -Dinstall_docs=true` |
+| `PERNIX_ENABLE_LTO` | Meson's `-Db_lto=true` |
+| `PERNIX_ENABLE_SANITIZER_ADDRESS` / `..._UNDEFINED` | Meson's `-Db_sanitize=address`, `undefined`, or `address,undefined` |
+
+Install into a staging directory with:
+
+```bash
+meson install -C build --destdir /path/to/stage
+```
+
+The package installs public headers, the library, `pernix.pc` and `pernix-header-only.pc`, plus a minimal CMake package
+configuration for existing consumers. If Fortran is enabled, it also installs the Fortran binding library, module files,
+and `pernix-fortran.pc`. It remains a Meson project; the CMake files are package interoperability files only. Validate an
+isolated install with `-Dinstall_consumer_tests=enabled`.
+
+For `pkg-config` consumers:
+
+```bash
+cc app.c $(pkg-config --cflags --libs pernix)
+c++ -std=c++20 app.cpp $(pkg-config --cflags --libs pernix-header-only)
+gfortran app.f90 $(pkg-config --cflags --libs pernix-fortran)
+```
+
+For a Meson subproject, use the dependency exported by the subproject:
+
+```meson
+pernix_project = subproject('pernix')
+pernix_dep = pernix_project.get_variable('pernix_dep')
+```
+
+CMake consumers that use the compatibility package can still write:
 
 ```cmake
 find_package(pernix CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE pernix::pernix)
 ```
 
+`pernix::pernix_header_only` selects the header-only target. C++ consumers need C++20. The header-only target does not
+link the compiled library; the compiled target propagates `PERNIX_USE_COMPILED_LIB` and links the library.
+
+### Direct typed C++ API
+
+The direct API selects the scalar implementation at compile time and calls the existing scalar kernels without creating a
+runtime dispatcher:
+
+```cpp
+using Encoder = pernix::Compressor<pernix::backend::Scalar, 12, 64, float>;
+using Decoder = pernix::Decompressor<pernix::backend::Scalar, 12, 64, float>;
+Encoder::compress(input, inverse_scale, compressed);
+Decoder::decompress(compressed, scale, output);
+```
+
+The existing C and C++ runtime dispatcher remains available for applications that need automatic or explicit runtime
+backend selection.
+
 ## Testing
 
-The test suite uses GoogleTest, CMake, and CTest. On Debian or Ubuntu, install the test dependencies with:
+Tests are grouped into Meson suites. The complete suite and selected groups can be run with:
 
 ```bash
-sudo apt-get install cmake ninja-build libgtest-dev
+meson test -C build --print-errorlogs
+meson test -C build --suite unit --print-errorlogs
+meson test -C build --suite header-only --print-errorlogs
+meson test -C build --suite c-api --print-errorlogs
+meson test -C build --suite integration --print-errorlogs
 ```
 
-Configure, build, and run the full suite with the checked-in preset:
+Set `PERNIX_TEST_SEED` to reproduce a deterministic matrix input set, `-Dtest_block_size=128` (or another supported
+size) to change the matrix block size, or `PERNIX_TEST_REQUIRED_BACKENDS` to require comma-separated backends such as
+`X86Avx2,X86Bmi2`. A required backend that cannot run causes a test failure instead of a skip.
 
-```bash
-cmake --preset tests
-cmake --build --preset tests --parallel
-ctest --preset tests
-```
-
-The matrix covers all bit widths and supported block sizes from 64 through 1024 bytes. To run one part of the suite, use its CTest label:
-
-```bash
-ctest --test-dir cmake-build-tests -L header_only --output-on-failure
-ctest --test-dir cmake-build-tests -L c-api --output-on-failure
-```
-
-The pseudo-random cases use a fixed seed by default. Set `PERNIX_TEST_SEED` to reproduce a different deterministic input set. CI can set `PERNIX_TEST_REQUIRED_BACKENDS` at configure time to require a comma-separated list of host backends, such as `X86Avx2,X86Bmi2`.
-
-Run the sanitizer suite with:
-
-```bash
-cmake --preset tests-sanitizers
-cmake --build --preset tests-sanitizers --parallel
-ctest --preset tests-sanitizers
-```
-
-Generate a coverage report with GCC or Clang and `lcov`/`genhtml` installed:
-
-```bash
-cmake --preset tests-coverage
-cmake --build --preset tests-coverage --parallel
-```
-
-The coverage build instruments the compiled library and all test targets. Reports are written to `cmake-build-coverage/coverage_report`.
-
-To configure without presets, the equivalent basic workflow is:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DPERNIX_ENABLE_EXAMPLES=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure --no-tests=error
-```
-
-Examples are built when `PERNIX_ENABLE_EXAMPLES=ON`:
-
-```bash
-./build/examples/pernix_example_cpp
-./build/examples/pernix_example_c
-```
-
-If Fortran bindings are enabled:
-
-```bash
-./build/examples/pernix_example_fortran
-```
+Meson's built-in `b_sanitize`, `b_coverage`, and `b_lto` options control instrumentation. With gcovr available, run
+`meson compile -C build-coverage coverage` to create a coverage report.
 
 ## Limitations
 
@@ -359,7 +397,6 @@ If Fortran bindings are enabled:
 * Scale must be positive and finite.
 * ARM64 compression backends are incomplete/stubbed.
 * `PERNIX_BACKEND_FALLBACK_STDPAR` is not exported by the compiled library target.
-* Fortran bindings are buildable in-tree but not yet packaged for installation.
 * The packed format is intended to be stable for a given bit width and sign mode, but PERNIX is still pre-1.0.
 
 ## Performance Notes

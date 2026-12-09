@@ -56,8 +56,8 @@ int decompress_blocks_fallback_stdpar(const std::span<const u8> input, const Flo
 
     usize required_values = 0;
     usize required_bytes  = 0;
-    if (!detail::checked_batch_sizes(BLOCK_SIZE, elements_per_block, blocks, required_values, required_bytes) || input.size() < required_bytes ||
-        output.size() < required_values) {
+    if (!detail::checked_batch_sizes(BLOCK_SIZE, elements_per_block, blocks, required_values, required_bytes) ||
+        input.size() < required_bytes || output.size() < required_values) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 

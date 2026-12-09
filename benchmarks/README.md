@@ -92,6 +92,12 @@ build-bench-openmp/benchmarks/pernix-bench --pernix-suite=standard --benchmark_m
 
 The `full` suite explicitly expands all supported block sizes, workload sizes, types, modes, and available execution
 policies. It can register a large matrix; narrow it with custom options or Google Benchmark filters before running it.
+To run the exhaustive matrix with a short per-case minimum and one repetition:
+
+```bash
+build-bench-openmp/benchmarks/pernix-bench --pernix-suite=full --benchmark_min_time=0.001s --benchmark_repetitions=1
+```
+
 The `scaling` suite fixes its total workload while sweeping sequential and OpenMP thread counts. The `latency` suite
 measures one block per iteration and contains no OpenMP cases.
 

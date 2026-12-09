@@ -1,0 +1,228 @@
+# PERNIX benchmark framework
+
+This in-tree framework uses Google Benchmark for timing, filtering, repetition, reporting, and JSON output. It reuses the
+production backend descriptor registry and the same internal validation, operation, dataset, and oracle headers used by
+GoogleTest. The benchmark executable is `benchmarks/pernix-bench` in a Meson build directory.
+
+## Operations and backend registration
+
+The framework defines six operation categories: `compress`, `decompress`, `quantize`, `dequantize`, `pack`, and `unpack`.
+The current library exposes callable compression and decompression pipelines. Quantization plus packing, and unpacking
+plus dequantization, are fused in the current codec kernels; the benchmark does not invent isolated stage results. Those
+four categories remain represented in the shared contracts and are listed as unavailable until independent kernels and
+adapters exist.
+
+The development-time registry reads `pernix::internal::dispatch_registry::kBackendDescriptors`. Its metadata includes
+compiled implementations, CPU feature requirements, operation and type capabilities, widths, block sizes, signed and
+unsigned decompression support, native batches, and thread safety. Registration checks runtime CPU/OS state before
+calling a kernel selector. Unsupported combinations are filtered with a reason; the registry summary and diagnostics
+also identify compiled backends that are unsafe on the current host. The benchmark does not compile the whole executable
+for AVX2, BMI2, or AVX-512.
+
+Current callable operations are:
+
+| Operation | Implementations on x86 builds | Types | Sign modes | Native batch |
+|---|---|---|---|---|
+| Compression | Scalar, AVX2, BMI2 when compiled and supported at runtime | f32, f64 | Not applicable | Yes |
+| Decompression | Scalar, AVX2, BMI2 when compiled and supported at runtime | f32, f64 | Signed, unsigned | Yes |
+| Quantization | No independent adapter; fused into compression | — | — | — |
+| Dequantization | No independent adapter; fused into decompression | — | — | — |
+| Packing | No independent adapter; fused into compression | — | — | — |
+| Unpacking | No independent adapter; fused into decompression | — | — | — |
+
+The benchmark matrix represents widths 1–32. The present production kernels support 1–24, so widths 25–32 are rejected by
+the descriptor before kernel selection. Supported compressed block sizes are 64, 128, 256, 512, and 1024 bytes. Some
+backend/width/block combinations can be narrower than those ranges. In particular, existing AVX2 compression has
+partial-store boundary cases that can write outside some compressed blocks; those combinations are filtered by
+per-width capability masks and guarded by framework tests. This goal does not change codec algorithms or the wire
+format.
+
+### Adding a new implementation
+
+1. Implement the operation's C++20 contract or a thin adapter using the existing typed `Compressor`, `Decompressor`, or
+   `Dispatcher` path. Keep allocations, validation fixtures, and correctness checks outside the timed function.
+2. Extend the existing central descriptor metadata with the operations, types, widths, block sizes, sign modes, batch
+   support, thread-safety, and runtime CPU requirements that the implementation actually supports.
+3. Register its descriptor through the existing registry mechanism and provide selectors for callable kernels.
+4. Add an adapter in the relevant `benchmarks/operations/` operation runner only when the operation is independently
+   callable. Use the same `validation::Operation`, datasets, oracle, and workload calculation as the tests.
+5. Add or extend a GoogleTest correctness case. The generic registry tests and benchmark registration then discover the
+   implementation automatically; existing generic operation bodies do not need a backend-specific rewrite.
+
+Do not advertise a kernel as AVX2, BMI2, or another ISA implementation if it calls a scalar substitute. Do not mark a
+backend thread-safe unless its codec state and kernels support concurrent independent calls.
+
+## Build and run
+
+Benchmarks are disabled by default. A library-only setup does not require Google Benchmark or download its wrap. When
+enabled, Meson first checks for a system installation and has a WrapDB fallback pinned to Google Benchmark 1.8.4-5.
+
+```bash
+# Sequential release build
+meson setup build-bench --buildtype=release -Dbenchmarks=enabled -Dopenmp=disabled
+meson compile -C build-bench
+
+# OpenMP build (OpenMP is scoped to the benchmark and validation targets)
+meson setup build-bench-openmp --buildtype=release -Dbenchmarks=enabled -Dopenmp=enabled
+meson compile -C build-bench-openmp
+
+# Profiling-friendly build
+meson setup build-profile --buildtype=debugoptimized -Dbenchmarks=enabled -Dprofiling=true
+meson compile -C build-profile
+```
+
+`-Dopenmp=auto` enables the harness only when the C++ compiler and runtime are available. `-Dopenmp=disabled` does not
+require OpenMP headers or libraries and registers sequential cases only. The production library target receives no
+OpenMP dependency from this framework.
+
+List all default smoke cases and run a short smoke measurement:
+
+```bash
+build-bench/benchmarks/pernix-bench --pernix-suite=smoke --benchmark_list_tests=true
+build-bench/benchmarks/pernix-bench --pernix-suite=smoke --benchmark_min_time=0.01s
+meson test -C build-bench --benchmark
+```
+
+Run the standard suite, which covers widths 1–32 (unsupported production widths are filtered), 64-byte blocks,
+representative workloads, f32/f64, sequential cases, and a process-affinity-filtered OpenMP sweep when enabled:
+
+```bash
+build-bench-openmp/benchmarks/pernix-bench --pernix-suite=standard --benchmark_min_time=1s --benchmark_repetitions=5
+```
+
+The `full` suite explicitly expands all supported block sizes, workload sizes, types, modes, and available execution
+policies. It can register a large matrix; narrow it with custom options or Google Benchmark filters before running it.
+The `scaling` suite fixes its total workload while sweeping sequential and OpenMP thread counts. The `latency` suite
+measures one block per iteration and contains no OpenMP cases.
+
+Available PERNIX options all use `--pernix-name=value` syntax:
+
+| Option | Values |
+|---|---|
+| `--pernix-suite` | `smoke`, `standard`, `full`, `scaling`, `latency` |
+| `--pernix-bits` | Comma-separated widths from 1 through 32 |
+| `--pernix-blocks` | Comma-separated values from 64, 128, 256, 512, 1024 |
+| `--pernix-sizes` | `single` and/or positive logical input sizes in bytes |
+| `--pernix-threads` | Positive comma-separated OpenMP thread counts; requires an OpenMP build |
+| `--pernix-distribution` | `uniform`, `normal`, `constant`, `zero`, `increasing`, `decreasing`, `quantization-boundary`, `saturation-boundary` |
+| `--pernix-seed` | Unsigned decimal or hexadecimal seed |
+
+Google Benchmark options remain available, including `--benchmark_filter`, `--benchmark_list_tests`,
+`--benchmark_min_time`, `--benchmark_min_warmup_time`, `--benchmark_repetitions`,
+`--benchmark_report_aggregates_only`, `--benchmark_out`, and `--benchmark_out_format`. Time values use units, such as
+`0.1s`, for `--benchmark_min_time`; Google Benchmark 1.8.4 expects seconds with an `s` suffix (or an iteration count
+such as `100x`). `--benchmark_min_warmup_time` takes a floating-point number of seconds without a suffix, such as
+`0.1`. PERNIX-specific flags are stripped before the native argument parser runs; unknown or malformed PERNIX flags fail
+before any benchmark is registered.
+
+Each case has a stable name such as:
+
+```text
+cpu/scalar/compress/kernel/f32/bits:12/block:64/size:67108864/sequential/real_time
+cpu/x86-avx2/decompress/api/f64/signed/bits:12/block:64/size:67108864/openmp/threads:8/real_time
+```
+
+Google Benchmark appends `/real_time` to cases using wall-clock timing. The names omit dimensions that do not affect an
+operation: compression has no sign dimension, and the fused codec operations are not duplicated as floating-point
+pack/unpack tests. Anchored example filters:
+
+```bash
+build-bench/benchmarks/pernix-bench \
+  --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:67108864/sequential/real_time$'
+
+build-bench/benchmarks/pernix-bench \
+  --benchmark_filter='^cpu/scalar/decompress/api/f32/unsigned/.*'
+
+build-bench-openmp/benchmarks/pernix-bench --pernix-suite=scaling --pernix-threads=1,2,4,8 \
+  --benchmark_filter='.*openmp.*' --benchmark_min_time=1s
+```
+
+## Workloads, timing, and metrics
+
+Datasets use a fixed SplitMix64 generator rather than standard-library random distributions, so a seed is reproducible
+across library implementations. Dataset generation, aligned buffer allocation, scale computation, dispatcher creation,
+correctness preflight, and OpenMP runtime warm-up happen before Google Benchmark enters its timed loop. The measured
+compression/decompression call includes public API validation/dispatch only in `api` mode. Kernel mode selects the
+backend function pointer once and measures the native single-block function or native multi-block function. OpenMP
+creates one parallel region per measured batch and uses static contiguous block ranges; it does not use Google
+Benchmark's own thread runner. Requested and observed OpenMP team sizes are counters.
+
+Nominal workload sizes are logical uncompressed payload sizes, rounded up to whole codec blocks. Every JSON result
+includes actual values, blocks, logical/input/output bytes, combined input/output buffer footprint, and the exact
+format-level compression ratio `logical_bytes / compressed_bytes`. Core counters include values/s, blocks/s, ns/value,
+ns/block, logical GiB/s, input GiB/s, and output GiB/s; GiB uses 2^30 bytes. These are payload accounting rates, not
+claims about physical DRAM bandwidth. The console reporter attaches Google Benchmark's inverse-rate `s` display suffix
+to the `ns_per_value` and `ns_per_block` counters; JSON stores the numeric nanosecond values directly under those
+counter names.
+
+Compression uses `inverse_scale = signed_maximum(bits)` for deterministic normalized input. Decompression uses its
+reciprocal as the forward scale. Signed and unsigned decompression are measured independently. Each benchmark case
+checks a representative block against the independent bit-level validation oracle before timing and reports an error
+instead of recording a successful case if a kernel status or correctness check fails.
+
+Default output uses Google Benchmark's console reporter. JSON context records PERNIX version, source commit and dirty
+state at Meson configuration time, compiler/build options, Google Benchmark version, compiled backends, target and
+runtime architecture, CPU model/features, affinity, core/cache/NUMA/memory details when available, OpenMP state, seed,
+distribution, and Slurm variables. Unavailable host data is recorded as `unavailable`. Keep results outside the source
+tree; a recommended layout is `benchmark-results/<timestamp>-<host>-<commit>/results.json`.
+
+```bash
+build-bench/benchmarks/pernix-bench --pernix-suite=standard \
+  --benchmark_repetitions=5 --benchmark_min_time=1s \
+  --benchmark_out=/tmp/pernix-results.json --benchmark_out_format=json
+```
+
+## Profiling
+
+Use the same anchored filter and workload for timing and profiling. Linux `perf` permission and event support depend on
+the host:
+
+```bash
+perf stat -e cycles,instructions,branches,branch-misses,cache-references,cache-misses \
+  build-profile/benchmarks/pernix-bench \
+  --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:67108864/sequential/real_time$' \
+  --benchmark_min_time=3s
+
+perf record -g --call-graph dwarf -- \
+  build-profile/benchmarks/pernix-bench \
+  --benchmark_filter='^cpu/x86-avx2/decompress/kernel/f32/signed/bits:12/block:64/size:67108864/sequential/real_time$' \
+  --benchmark_min_time=3s
+perf report
+perf annotate
+```
+
+Inspect the linked library and backend archive with `nm -C` and `objdump -Cd`. For instruction throughput modeling,
+extract the assembly for one selected kernel and feed it to a locally installed `llvm-mca` with the matching target
+CPU. `likwid-perfctr` can be used when installed and permitted, for example with `-g MEM`; neither LIKWID nor
+LLVM-MCA is a runtime dependency of the benchmark executable. These tools were not available in the Codex VM used for
+the initial validation.
+
+## Slurm and historical benchmark infrastructure
+
+See [slurm/README.md](slurm/README.md) for the generic batch script. It accepts a Slurm CPU allocation, environment
+configuration, regex filters, output root, and execution policy. The script captures unique per-job JSON/log paths and
+propagates `srun`'s exit status. It does not submit jobs itself. For Otus and Noctua 2, supply currently supported
+account, partition, compiler, module, and time-limit settings from the sites' own documentation; the generic script
+contains no cluster-specific names or credentials.
+
+The separate [historical benchmark repository](https://github.com/pc2/pernix-benchmark) remains useful for reproducing
+past research results. Its Google Benchmark/CMake runner, machine JSON, and site scripts are replaced here by the Meson
+executable, Google Benchmark context, and generic Slurm helper. Its Python/uv setup is unnecessary for current PERNIX
+measurements. CP2K comparative cases, CUDA PCIe end-to-end workloads, automated LLVM-MCA orchestration, and the
+LIKWID memory benchmark are deferred; available profiling tools are documented above. Historical links are preserved
+and no separate repository dependency has been added. The legacy repository documents an MIT framework license and a
+separate GPL boundary for CP2K-derived targets; this work does not copy its implementation.
+
+## Validation and known limits
+
+GoogleTest consumes the same backend descriptors, capability checks, width list, deterministic data, work estimates,
+and independent oracle as benchmark registration. Framework tests cover all widths represented by the contracts,
+invalid configurations, naming, overflow, deterministic generation, partitions, codec oracle equivalence, and (in
+OpenMP builds) parallel output equivalence for one-block and remainder batches. CI builds GCC/OpenMP, Clang/sequential,
+and fallback-only variants; it validates benchmark listing, JSON metadata/counters, and selected smoke cases without
+performance thresholds.
+
+The benchmark framework does not add production stage kernels, production OpenMP codec entry points, CUDA support,
+cache eviction, NUMA first-touch control, hardware-counter integration, or CI speed thresholds. The initial benchmark
+VM is virtualized and is suitable for functional validation and preliminary comparisons only. Slurm execution on Otus
+or Noctua 2 and physical HPC baselines must be run separately.

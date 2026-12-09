@@ -3,6 +3,8 @@
 
 #include <pernix/backend.hpp>
 #include <pernix/detail/batch_sizes.hpp>
+#include <pernix/detail/layout.hpp>
+#include <pernix/detail/validation.hpp>
 #include <pernix/dispatch/select.h>
 
 #include <cmath>
@@ -10,22 +12,6 @@
 #include <type_traits>
 
 namespace pernix::detail {
-constexpr u8 min_bit_width     = 1;
-constexpr u8 max_bit_width     = 24;
-constexpr u32 fixed_block_size = 64;
-
-constexpr bool is_valid_bit_width(const u8 bit_width) {
-    return bit_width >= min_bit_width && bit_width <= max_bit_width;
-}
-
-constexpr bool is_valid_block_size(const u32 block_size) {
-    return block_size == fixed_block_size || block_size == 128 || block_size == 256 || block_size == 512 || block_size == 1024;
-}
-
-constexpr u32 elements_per_block(const u8 bit_width, const u32 block_size = fixed_block_size) {
-    return is_valid_bit_width(bit_width) && is_valid_block_size(block_size) ? (block_size * 8U) / bit_width : 0;
-}
-
 template <typename ScaleType>
 constexpr ScaleType quantization_levels(const u8 bit_width) {
     return bit_width == 1 ? ScaleType{1} : static_cast<ScaleType>((1U << (bit_width - 1U)) - 1U);
@@ -43,11 +29,6 @@ inline pernix_status scale_from_bmax(const ScaleType bmax, const u8 bit_width, S
         *scale = bmax / quantization_levels<ScaleType>(bit_width);
     }
     return PERNIX_STATUS_OK;
-}
-
-template <typename ScaleType>
-inline bool is_valid_scale(const ScaleType scale) {
-    return std::isfinite(scale) && scale > ScaleType{0};
 }
 
 template <typename ScaleType>

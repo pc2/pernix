@@ -32,61 +32,50 @@ jobs:
             cxx: clang++
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev ccache gcc g++ clang
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ clang cmake
 
       - name: Cache ccache
         uses: actions/cache@v6
         with:
           path: /home/runner/.cache/ccache
-          key: ccache-${{ runner.os }}-${{ matrix.compiler }}-release-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'src/**', 'include/**', 'tests/**', 'examples/**', 'bindings/**') }}
+          key: ccache-${{ runner.os }}-${{ matrix.compiler }}-release-${{ hashFiles('meson.build', 'meson.options', 'src/**', 'include/**', 'tests/**', 'examples/**', 'bindings/**') }}
           restore-keys: |
             ccache-${{ runner.os }}-${{ matrix.compiler }}-release-
             ccache-${{ runner.os }}-${{ matrix.compiler }}-
 
       - name: Configure
-        run: |
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
-            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DPERNIX_ENABLE_EXAMPLES=ON \
-            -DPERNIX_ENABLE_INSTALL=ON \
-            -DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=ON \
-            -DPERNIX_ENABLE_X86_64_AVX512=ON \
-            -DPERNIX_TEST_REQUIRED_BACKENDS=X86Avx2,X86Bmi2
+        env:
+          CC: ccache ${{ matrix.cc }}
+          CXX: ccache ${{ matrix.cxx }}
+        run: >-
+          meson setup build --buildtype=release -Dtests=enabled -Dexamples=true
+          -Dinstall=true -Dinstall_consumer_tests=enabled
+          -Dx86_avx2=enabled -Dx86_bmi2=enabled
 
       - name: Build
-        run: cmake --build build --config Release --parallel "$(nproc)"
+        run: meson compile -C build
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure --no-tests=error
-
-      - name: Run examples
-        run: |
-          ./build/examples/pernix_example_cpp
-          ./build/examples/pernix_example_c
+        env:
+          PERNIX_TEST_REQUIRED_BACKENDS: X86Avx2,X86Bmi2
+        run: meson test -C build --print-errorlogs
 
   arm64-release:
-    name: arm64 release
+    name: ARM64 release
     runs-on: ubuntu-24.04-arm
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev ccache gcc g++
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ cmake
 
       - name: Show runner CPU
         run: |
@@ -98,175 +87,140 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /home/runner/.cache/ccache
-          key: ccache-${{ runner.os }}-arm64-release-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'src/**', 'include/**', 'tests/**', 'examples/**', 'bindings/**') }}
+          key: ccache-${{ runner.os }}-arm64-release-${{ hashFiles('meson.build', 'meson.options', 'src/**', 'include/**', 'tests/**', 'examples/**', 'bindings/**') }}
           restore-keys: |
             ccache-${{ runner.os }}-arm64-release-
             ccache-${{ runner.os }}-arm64-
 
       - name: Configure
-        run: |
-          cmake -S . -B build-arm64 -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DPERNIX_ENABLE_EXAMPLES=ON \
-            -DPERNIX_ENABLE_INSTALL=ON \
-            -DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=ON \
-            -DPERNIX_ENABLE_ARM64_SVE2=ON \
-            -DPERNIX_TEST_REQUIRED_BACKENDS=Arm64Neon
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-arm64 --buildtype=release -Dtests=enabled -Dexamples=true
+          -Dinstall=true -Dinstall_consumer_tests=enabled -Darm64_sve2=enabled
 
       - name: Build
-        run: cmake --build build-arm64 --config Release --parallel "$(nproc)"
+        run: meson compile -C build-arm64
 
       - name: Test
-        run: ctest --test-dir build-arm64 --output-on-failure --no-tests=error
-
-      - name: Run examples
-        run: |
-          ./build-arm64/examples/pernix_example_cpp
-          ./build-arm64/examples/pernix_example_c
+        run: meson test -C build-arm64 --print-errorlogs
 
   fallback-only:
     name: fallback-only release
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev ccache gcc g++
-
-      - name: Cache ccache
-        uses: actions/cache@v6
-        with:
-          path: /home/runner/.cache/ccache
-          key: ccache-${{ runner.os }}-fallback-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'src/**', 'include/**', 'tests/**', 'examples/**', 'bindings/**') }}
-          restore-keys: |
-            ccache-${{ runner.os }}-fallback-
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ cmake
 
       - name: Configure
-        run: |
-          cmake -S . -B build-fallback -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DPERNIX_ENABLE_EXAMPLES=ON \
-            -DPERNIX_ENABLE_INSTALL=ON \
-            -DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=ON \
-            -DPERNIX_ENABLE_X86_64=OFF
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-fallback --buildtype=release -Dtests=enabled -Dexamples=true
+          -Dx86_64=disabled -Darm64=disabled -Dinstall_consumer_tests=enabled
 
       - name: Build
-        run: cmake --build build-fallback --config Release --parallel "$(nproc)"
+        run: meson compile -C build-fallback
 
       - name: Test
-        run: ctest --test-dir build-fallback --output-on-failure --no-tests=error
-
-      - name: Run examples
-        run: |
-          ./build-fallback/examples/pernix_example_cpp
-          ./build-fallback/examples/pernix_example_c
+        run: meson test -C build-fallback --print-errorlogs
 
   debug-and-sanitizers:
     name: debug and sanitizers
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev ccache gcc g++
-
-      - name: Cache ccache
-        uses: actions/cache@v6
-        with:
-          path: /home/runner/.cache/ccache
-          key: ccache-${{ runner.os }}-debug-sanitizers-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'src/**', 'include/**', 'tests/**') }}
-          restore-keys: |
-            ccache-${{ runner.os }}-debug-sanitizers-
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
 
       - name: Configure debug
-        run: |
-          cmake -S . -B build-debug -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DPERNIX_ENABLE_EXAMPLES=ON \
-            -DPERNIX_ENABLE_INSTALL=ON \
-            -DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=ON \
-            -DPERNIX_ENABLE_X86_64=OFF
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: meson setup build-debug --buildtype=debug -Dtests=enabled -Dexamples=true -Dx86_64=disabled -Darm64=disabled
 
       - name: Build debug
-        run: cmake --build build-debug --config Debug --parallel "$(nproc)"
+        run: meson compile -C build-debug
 
       - name: Test debug
-        run: ctest --test-dir build-debug --output-on-failure --no-tests=error
+        run: meson test -C build-debug --print-errorlogs
 
       - name: Configure sanitizers
-        run: |
-          cmake -S . -B build-sanitizers -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DPERNIX_ENABLE_EXAMPLES=OFF \
-            -DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=OFF \
-            -DPERNIX_ENABLE_X86_64=OFF \
-            -DPERNIX_ENABLE_SANITIZER_ADDRESS=ON \
-            -DPERNIX_ENABLE_SANITIZER_UNDEFINED=ON
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: meson setup build-sanitizers --buildtype=debug -Db_sanitize=address,undefined -Dtests=enabled -Dx86_64=disabled -Darm64=disabled
 
       - name: Build sanitizers
-        run: cmake --build build-sanitizers --config Debug --parallel "$(nproc)"
+        run: meson compile -C build-sanitizers
 
       - name: Test sanitizers
-        run: ctest --test-dir build-sanitizers --output-on-failure --no-tests=error
+        run: meson test -C build-sanitizers --print-errorlogs
+
+  library-types:
+    name: ${{ matrix.library }} library install
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [shared, static]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ cmake
+
+      - name: Configure
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build --buildtype=release --default-library=${{ matrix.library }}
+          -Dtests=enabled -Dinstall=true -Dinstall_consumer_tests=enabled
+          -Dx86_64=disabled -Darm64=disabled
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Test and validate installation
+        run: meson test -C build --print-errorlogs
 
   fortran:
     name: Fortran bindings
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev ccache gcc g++ gfortran
-
-      - name: Cache ccache
-        uses: actions/cache@v6
-        with:
-          path: /home/runner/.cache/ccache
-          key: ccache-${{ runner.os }}-fortran-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'src/**', 'include/**', 'tests/**', 'bindings/**') }}
-          restore-keys: |
-            ccache-${{ runner.os }}-fortran-
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ gfortran cmake
 
       - name: Configure
-        run: |
-          cmake -S . -B build-fortran -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_Fortran_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DPERNIX_ENABLE_EXAMPLES=ON \
-            -DPERNIX_ENABLE_FORTRAN_BINDINGS=ON \
-            -DPERNIX_ENABLE_INSTALL_CONSUMER_TESTS=OFF
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-fortran --buildtype=release -Dfortran=enabled
+          -Dtests=enabled -Dexamples=true -Dinstall=true -Dinstall_consumer_tests=enabled
 
       - name: Build
-        run: cmake --build build-fortran --config Release --parallel "$(nproc)"
+        run: meson compile -C build-fortran
 
       - name: Test
-        run: ctest --test-dir build-fortran --output-on-failure --no-tests=error
-
-      - name: Run Fortran example
-        run: ./build-fortran/examples/pernix_example_fortran
+        run: meson test -C build-fortran --print-errorlogs

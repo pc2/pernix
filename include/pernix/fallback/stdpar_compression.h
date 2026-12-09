@@ -59,8 +59,8 @@ int compress_blocks_fallback_stdpar(const std::span<const FloatT> input, const F
 
     usize required_values = 0;
     usize required_bytes  = 0;
-    if (!detail::checked_batch_sizes(BLOCK_SIZE, elements_per_block, blocks, required_values, required_bytes) || input.size() < required_values ||
-        destination.size() < required_bytes) {
+    if (!detail::checked_batch_sizes(BLOCK_SIZE, elements_per_block, blocks, required_values, required_bytes) ||
+        input.size() < required_values || destination.size() < required_bytes) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 

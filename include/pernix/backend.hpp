@@ -14,6 +14,15 @@ enum class Backend : u8 {
     Arm64Sve       = PERNIX_BACKEND_ARM64_SVE,
     FallbackStdpar = PERNIX_BACKEND_FALLBACK_STDPAR,
 };
+
+namespace backend {
+struct Scalar {};
+}  // namespace backend
+
+namespace detail {
+template <typename BackendTag>
+struct backend_implementation;
+}  // namespace detail
 }  // namespace pernix
 
 #endif  // PERNIX_BACKEND_HPP

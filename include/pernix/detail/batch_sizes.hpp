@@ -12,7 +12,7 @@ inline bool checked_batch_sizes(const u32 block_size, const u32 elements_per_blo
         return false;
     }
 
-    const usize count = static_cast<usize>(blocks);
+    const usize count        = static_cast<usize>(blocks);
     constexpr usize max_size = std::numeric_limits<usize>::max();
     if (count > max_size / static_cast<usize>(block_size) || count > max_size / static_cast<usize>(elements_per_block)) {
         return false;

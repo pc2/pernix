@@ -1,0 +1,37 @@
+get_filename_component(_pernix_prefix "${CMAKE_CURRENT_LIST_DIR}/@PERNIX_PREFIX_RELATIVE@" ABSOLUTE)
+set(_pernix_include_dir "${_pernix_prefix}/@PERNIX_INCLUDEDIR@")
+set(_pernix_library_dir "${_pernix_prefix}/@PERNIX_LIBDIR@")
+
+find_library(PERNIX_LIBRARY NAMES pernix PATHS "${_pernix_library_dir}" NO_DEFAULT_PATH)
+if(NOT PERNIX_LIBRARY)
+  message(FATAL_ERROR "PERNIX library was not found under ${_pernix_library_dir}")
+endif()
+
+if(NOT TARGET pernix::pernix)
+  if(@PERNIX_SHARED@)
+    add_library(pernix::pernix SHARED IMPORTED)
+  else()
+    add_library(pernix::pernix STATIC IMPORTED)
+    set_property(TARGET pernix::pernix PROPERTY IMPORTED_LINK_INTERFACE_LANGUAGES "CXX")
+  endif()
+  set_target_properties(pernix::pernix PROPERTIES
+    IMPORTED_LOCATION "${PERNIX_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${_pernix_include_dir}"
+    INTERFACE_COMPILE_DEFINITIONS "PERNIX_USE_COMPILED_LIB=1"
+    INTERFACE_COMPILE_FEATURES "cxx_std_20"
+  )
+  if(@PERNIX_SHARED@)
+    set_property(TARGET pernix::pernix APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS PERNIX_SHARED=1)
+  endif()
+endif()
+
+if(NOT TARGET pernix::pernix_header_only)
+  add_library(pernix::pernix_header_only INTERFACE IMPORTED)
+  set_target_properties(pernix::pernix_header_only PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_pernix_include_dir}"
+    INTERFACE_COMPILE_FEATURES "cxx_std_20"
+  )
+endif()
+
+set(PERNIX_VERSION "@PERNIX_VERSION@")
+set(PERNIX_FOUND TRUE)

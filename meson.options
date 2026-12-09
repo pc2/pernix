@@ -1,0 +1,20 @@
+option('tests', type: 'feature', value: 'enabled', description: 'Build GoogleTest unit and API tests')
+option('examples', type: 'boolean', value: false, description: 'Build C, C++, and optional Fortran examples')
+option('install', type: 'boolean', value: true, description: 'Install libraries, public headers, and package metadata')
+option('install_consumer_tests', type: 'feature', value: 'disabled', description: 'Validate isolated installed consumers')
+option('test_block_size', type: 'combo', choices: ['64', '128', '256', '512', '1024'], value: '64', description: 'Block size used by the GoogleTest matrix')
+option('fortran', type: 'feature', value: 'disabled', description: 'Build the optional Fortran bindings')
+option('docs', type: 'feature', value: 'disabled', description: 'Generate API documentation with Doxygen')
+option('install_docs', type: 'boolean', value: false, description: 'Install generated API documentation')
+
+option('x86_64', type: 'feature', value: 'auto', description: 'Enable x86-64 architecture-specific backends')
+option('x86_avx2', type: 'feature', value: 'auto', description: 'Enable the AVX2 backend when supported by the target compiler')
+option('x86_bmi2', type: 'feature', value: 'auto', description: 'Enable the BMI2 backend when supported by the target compiler')
+option('x86_avx512_vbmi', type: 'feature', value: 'disabled', description: 'Enable the AVX-512 VBMI backend')
+
+option('arm64', type: 'feature', value: 'auto', description: 'Enable ARM64 architecture-specific backends')
+option('arm64_neon', type: 'feature', value: 'auto', description: 'Enable the ARM64 NEON backend')
+option('arm64_sve2', type: 'feature', value: 'disabled', description: 'Enable the ARM64 SVE2 backend')
+
+option('stdpar', type: 'feature', value: 'disabled', description: 'Enable the existing standard execution-policy fallback')
+option('profiling', type: 'boolean', value: false, description: 'Preserve frame pointers for profiling builds')

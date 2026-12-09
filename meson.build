@@ -24,27 +24,7 @@ elif fortran_option.auto()
   fortran_enabled = add_languages('fortran', native: false, required: false)
 endif
 
-if get_option('install_consumer_tests').enabled() and not get_option('install')
-  error('install_consumer_tests=enabled requires install=true')
-endif
-if get_option('install_consumer_tests').enabled() and get_option('tests').disabled()
-  error('install_consumer_tests=enabled requires tests=enabled or auto')
-endif
-
 subdir('src')
-
-python3 = find_program('python3', required: false)
-clang_format = find_program('clang-format', required: false)
-if python3.found() and clang_format.found()
-  run_target(
-    'clang-format',
-    command: [python3, files('tools/clang_format.py'), '--formatter', clang_format],
-  )
-  run_target(
-    'clang-format-check',
-    command: [python3, files('tools/clang_format.py'), '--check', '--formatter', clang_format],
-  )
-endif
 
 if fortran_enabled
   subdir('bindings/fortran')

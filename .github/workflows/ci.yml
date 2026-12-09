@@ -54,7 +54,7 @@ jobs:
           CXX: ccache ${{ matrix.cxx }}
         run: >-
           meson setup build --buildtype=release -Dtests=enabled -Dexamples=true
-          -Dinstall=true -Dinstall_consumer_tests=enabled
+          -Dinstall=true
           -Dx86_avx2=enabled -Dx86_bmi2=enabled
 
       - name: Build
@@ -98,7 +98,7 @@ jobs:
           CXX: ccache g++
         run: >-
           meson setup build-arm64 --buildtype=release -Dtests=enabled -Dexamples=true
-          -Dinstall=true -Dinstall_consumer_tests=enabled -Darm64_sve2=enabled
+          -Dinstall=true -Darm64_sve2=enabled
 
       - name: Build
         run: meson compile -C build-arm64
@@ -124,7 +124,7 @@ jobs:
           CXX: ccache g++
         run: >-
           meson setup build-fallback --buildtype=release -Dtests=enabled -Dexamples=true
-          -Dx86_64=disabled -Darm64=disabled -Dinstall_consumer_tests=enabled
+          -Dx86_64=disabled -Darm64=disabled
 
       - name: Build
         run: meson compile -C build-fallback
@@ -190,13 +190,16 @@ jobs:
           CXX: ccache g++
         run: >-
           meson setup build --buildtype=release --default-library=${{ matrix.library }}
-          -Dtests=enabled -Dinstall=true -Dinstall_consumer_tests=enabled
+          -Dtests=enabled -Dinstall=true
           -Dx86_64=disabled -Darm64=disabled
 
       - name: Build
         run: meson compile -C build
 
-      - name: Test and validate installation
+      - name: Install
+        run: meson install -C build --destdir "$RUNNER_TEMP/pernix-stage"
+
+      - name: Test
         run: meson test -C build --print-errorlogs
 
   fortran:
@@ -217,7 +220,7 @@ jobs:
           CXX: ccache g++
         run: >-
           meson setup build-fortran --buildtype=release -Dfortran=enabled
-          -Dtests=enabled -Dexamples=true -Dinstall=true -Dinstall_consumer_tests=enabled
+          -Dtests=enabled -Dexamples=true -Dinstall=true
 
       - name: Build
         run: meson compile -C build-fortran

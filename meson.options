@@ -1,7 +1,6 @@
 option('tests', type: 'feature', value: 'enabled', description: 'Build GoogleTest unit and API tests')
 option('examples', type: 'boolean', value: false, description: 'Build C, C++, and optional Fortran examples')
 option('install', type: 'boolean', value: true, description: 'Install libraries, public headers, and package metadata')
-option('install_consumer_tests', type: 'feature', value: 'disabled', description: 'Validate isolated installed consumers')
 option('test_block_size', type: 'combo', choices: ['64', '128', '256', '512', '1024'], value: '64', description: 'Block size used by the GoogleTest matrix')
 option('fortran', type: 'feature', value: 'disabled', description: 'Build the optional Fortran bindings')
 

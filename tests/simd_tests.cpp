@@ -31,6 +31,10 @@ void testBackendCompressBlock(FixtureT& fixture, pernix_backend backend) {
                                                              fixture.testSet.getDecompressedData()[b].data(),
                                                              1.0 / fixture.testSet.getScales()[b], compressed.data());
         }
+        if (st == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) {
+            GTEST_SKIP() << "backend does not support this compression configuration: backend=" << backend
+                         << ", width=" << static_cast<unsigned>(FixtureT::BitWidth) << ", block=" << FixtureT::BlockSize;
+        }
         ASSERT_EQ(st, PERNIX_STATUS_OK);
 
         std::vector<T> restored(fixture.testSet.elementsPerBlock);
@@ -40,6 +44,10 @@ void testBackendCompressBlock(FixtureT& fixture, pernix_backend backend) {
         } else {
             st = pernix_test::test_pernix_decompress_block_f64(PERNIX_BACKEND_FALLBACK, FixtureT::BitWidth, FixtureT::BlockSize,
                                                                compressed.data(), fixture.testSet.getScales()[b], restored.data(), true);
+        }
+        if (st == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) {
+            GTEST_SKIP() << "backend does not support this decompression configuration: backend=" << backend
+                         << ", width=" << static_cast<unsigned>(FixtureT::BitWidth) << ", block=" << FixtureT::BlockSize;
         }
         ASSERT_EQ(st, PERNIX_STATUS_OK);
 

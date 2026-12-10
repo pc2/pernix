@@ -28,7 +28,7 @@ inline pernix_status scale_from_bmax(const ScaleType bmax, const u8 bit_width, S
     } else {
         *scale = bmax / quantization_levels<ScaleType>(bit_width);
     }
-    return PERNIX_STATUS_OK;
+    return is_valid_scale(*scale) ? PERNIX_STATUS_OK : PERNIX_STATUS_INVALID_ARGUMENT;
 }
 
 template <typename ScaleType>
@@ -37,7 +37,11 @@ inline pernix_status inverse_scale(const ScaleType scale, ScaleType* inverse_sca
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 
-    *inverse_scale_value = ScaleType{1} / scale;
+    const ScaleType reciprocal = ScaleType{1} / scale;
+    if (!is_valid_scale(reciprocal)) {
+        return PERNIX_STATUS_INVALID_ARGUMENT;
+    }
+    *inverse_scale_value = reciprocal;
     return PERNIX_STATUS_OK;
 }
 
@@ -85,11 +89,17 @@ inline pernix_status compress_block(const Backend backend, const u8 bit_width, c
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 
+    Backend selected_backend = Backend::Auto;
+    const auto backend_status = pernix::internal::dispatch_registry::resolve_codec_backend(backend, true, bit_width, block_size,
+                                                                                           &selected_backend);
+    if (backend_status != PERNIX_STATUS_OK) {
+        return backend_status;
+    }
     const auto kernel = [&] {
         if constexpr (std::is_same_v<ScaleType, f32>) {
-            return pernix::internal::select_compress_block_f32(backend, bit_width, block_size);
+            return pernix::internal::select_compress_block_f32(selected_backend, bit_width, block_size);
         } else {
-            return pernix::internal::select_compress_block_f64(backend, bit_width, block_size);
+            return pernix::internal::select_compress_block_f64(selected_backend, bit_width, block_size);
         }
     }();
     if (!kernel) {
@@ -115,19 +125,25 @@ inline pernix_status compress_blocks(const Backend backend, const u8 bit_width, 
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 
-    if (is_valid_bit_width(bit_width)) {
-        usize required_values = 0;
-        usize required_bytes  = 0;
-        if (!checked_batch_sizes(block_size, elements_per_block(bit_width, block_size), blocks, required_values, required_bytes)) {
-            return PERNIX_STATUS_INVALID_ARGUMENT;
-        }
+    usize required_values = 0;
+    usize required_bytes  = 0;
+    if (is_valid_bit_width(bit_width) &&
+        !checked_batch_sizes(block_size, elements_per_block(bit_width, block_size), blocks, required_values, required_bytes)) {
+        return PERNIX_STATUS_INVALID_ARGUMENT;
+    }
+
+    Backend selected_backend = Backend::Auto;
+    const auto backend_status = pernix::internal::dispatch_registry::resolve_codec_backend(backend, true, bit_width, block_size,
+                                                                                           &selected_backend);
+    if (backend_status != PERNIX_STATUS_OK) {
+        return backend_status;
     }
 
     const auto kernel = [&] {
         if constexpr (std::is_same_v<ScaleType, f32>) {
-            return pernix::internal::select_compress_blocks_f32(backend, bit_width, block_size);
+            return pernix::internal::select_compress_blocks_f32(selected_backend, bit_width, block_size);
         } else {
-            return pernix::internal::select_compress_blocks_f64(backend, bit_width, block_size);
+            return pernix::internal::select_compress_blocks_f64(selected_backend, bit_width, block_size);
         }
     }();
     if (!kernel) {
@@ -150,11 +166,17 @@ inline pernix_status decompress_block(const Backend backend, const u8 bit_width,
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 
+    Backend selected_backend = Backend::Auto;
+    const auto backend_status = pernix::internal::dispatch_registry::resolve_codec_backend(backend, false, bit_width, block_size,
+                                                                                           &selected_backend);
+    if (backend_status != PERNIX_STATUS_OK) {
+        return backend_status;
+    }
     const auto kernel = [&] {
         if constexpr (std::is_same_v<ScaleType, f32>) {
-            return pernix::internal::select_decompress_block_f32(backend, bit_width, block_size, sign_values);
+            return pernix::internal::select_decompress_block_f32(selected_backend, bit_width, block_size, sign_values);
         } else {
-            return pernix::internal::select_decompress_block_f64(backend, bit_width, block_size, sign_values);
+            return pernix::internal::select_decompress_block_f64(selected_backend, bit_width, block_size, sign_values);
         }
     }();
     if (!kernel) {
@@ -180,19 +202,25 @@ inline pernix_status decompress_blocks(const Backend backend, const u8 bit_width
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 
-    if (is_valid_bit_width(bit_width)) {
-        usize required_values = 0;
-        usize required_bytes  = 0;
-        if (!checked_batch_sizes(block_size, elements_per_block(bit_width, block_size), blocks, required_values, required_bytes)) {
-            return PERNIX_STATUS_INVALID_ARGUMENT;
-        }
+    usize required_values = 0;
+    usize required_bytes  = 0;
+    if (is_valid_bit_width(bit_width) &&
+        !checked_batch_sizes(block_size, elements_per_block(bit_width, block_size), blocks, required_values, required_bytes)) {
+        return PERNIX_STATUS_INVALID_ARGUMENT;
+    }
+
+    Backend selected_backend = Backend::Auto;
+    const auto backend_status = pernix::internal::dispatch_registry::resolve_codec_backend(backend, false, bit_width, block_size,
+                                                                                           &selected_backend);
+    if (backend_status != PERNIX_STATUS_OK) {
+        return backend_status;
     }
 
     const auto kernel = [&] {
         if constexpr (std::is_same_v<ScaleType, f32>) {
-            return pernix::internal::select_decompress_blocks_f32(backend, bit_width, block_size, sign_values);
+            return pernix::internal::select_decompress_blocks_f32(selected_backend, bit_width, block_size, sign_values);
         } else {
-            return pernix::internal::select_decompress_blocks_f64(backend, bit_width, block_size, sign_values);
+            return pernix::internal::select_decompress_blocks_f64(selected_backend, bit_width, block_size, sign_values);
         }
     }();
     if (!kernel) {

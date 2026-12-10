@@ -16,6 +16,11 @@
 #include "config.hpp"
 
 namespace pernix::benchmarks {
+enum class PipelineStrategy : std::uint8_t {
+    Fused,
+    Staged,
+};
+
 struct BenchmarkCase {
     const validation::BackendDescriptor* backend = nullptr;
     validation::Operation operation              = validation::Operation::Compress;
@@ -29,12 +34,13 @@ struct BenchmarkCase {
     WorkloadSize size{};
     std::uint64_t seed         = 0;
     unsigned requested_threads = 1;
+    PipelineStrategy pipeline_strategy = PipelineStrategy::Fused;
 };
 
 template <typename FloatT>
 std::optional<validation::Workload> case_workload(const BenchmarkCase& benchmark_case) noexcept {
-    static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
-    return validation::make_workload(benchmark_case.operation, benchmark_case.bit_width, benchmark_case.block_bytes, sizeof(FloatT),
+    const std::size_t value_bytes = benchmark_case.value_type == validation::ValueType::Float64 ? sizeof(double) : sizeof(std::uint32_t);
+    return validation::make_workload(benchmark_case.operation, benchmark_case.bit_width, benchmark_case.block_bytes, value_bytes,
                                      benchmark_case.size.bytes, benchmark_case.size.single_block);
 }
 
@@ -51,8 +57,14 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     if (benchmark_case.operation == validation::Operation::Decompress || benchmark_case.operation == validation::Operation::Dequantize) {
         name += "/" + std::string(validation::sign_mode_name(benchmark_case.sign_mode));
     }
-    name += "/bits:" + std::to_string(benchmark_case.bit_width) + "/block:" + std::to_string(benchmark_case.block_bytes) +
-            "/size:" + benchmark_case.size.name() + "/" + std::string(validation::execution_policy_name(benchmark_case.execution_policy));
+    if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
+        name += "/pipeline:staged";
+    }
+    name += "/bits:" + std::to_string(benchmark_case.bit_width);
+    if (benchmark_case.operation != validation::Operation::Quantize && benchmark_case.operation != validation::Operation::Dequantize) {
+        name += "/block:" + std::to_string(benchmark_case.block_bytes);
+    }
+    name += "/size:" + benchmark_case.size.name() + "/" + std::string(validation::execution_policy_name(benchmark_case.execution_policy));
     if (benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp) {
         name += "/threads:" + std::to_string(benchmark_case.requested_threads);
     }

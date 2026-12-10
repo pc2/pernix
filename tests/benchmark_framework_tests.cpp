@@ -208,10 +208,11 @@ TEST(BenchmarkFramework, SharedRegistryDescribesAvailableOperations) {
         EXPECT_FALSE(architecture_name(descriptor.backend).empty());
         EXPECT_TRUE(supports_operation(descriptor, Operation::Compress));
         EXPECT_TRUE(supports_operation(descriptor, Operation::Decompress));
-        EXPECT_FALSE(supports_operation(descriptor, Operation::Quantize));
-        EXPECT_FALSE(supports_operation(descriptor, Operation::Dequantize));
-        EXPECT_FALSE(supports_operation(descriptor, Operation::Pack));
-        EXPECT_FALSE(supports_operation(descriptor, Operation::Unpack));
+        const bool scalar_stages = descriptor.backend == pernix::Backend::Fallback;
+        EXPECT_EQ(supports_operation(descriptor, Operation::Quantize), scalar_stages);
+        EXPECT_EQ(supports_operation(descriptor, Operation::Dequantize), scalar_stages);
+        EXPECT_EQ(supports_operation(descriptor, Operation::Pack), scalar_stages);
+        EXPECT_EQ(supports_operation(descriptor, Operation::Unpack), scalar_stages);
         EXPECT_TRUE(is_thread_safe(descriptor));
         EXPECT_TRUE(supports_native_batch(descriptor));
     }
@@ -221,11 +222,11 @@ TEST(BenchmarkFramework, StageContractsPreserveSignedAndUnsignedIntermediateType
     using namespace pernix::validation;
     const auto* scalar = find_backend(pernix::Backend::Fallback);
     ASSERT_NE(scalar, nullptr);
-    auto staged                              = *scalar;
-    staged.capabilities.operations_and_types = static_cast<std::uint16_t>(
-        staged.capabilities.operations_and_types | pernix::internal::dispatch_registry::CapabilityQuantization |
-        pernix::internal::dispatch_registry::CapabilityDequantization | pernix::internal::dispatch_registry::CapabilityPacking |
-        pernix::internal::dispatch_registry::CapabilityUnpacking);
+    auto staged = *scalar;
+    EXPECT_TRUE(supports_operation(staged, Operation::Quantize));
+    EXPECT_TRUE(supports_operation(staged, Operation::Dequantize));
+    EXPECT_TRUE(supports_operation(staged, Operation::Pack));
+    EXPECT_TRUE(supports_operation(staged, Operation::Unpack));
 
     EXPECT_TRUE(supports_value_type(staged, Operation::Quantize, ValueType::Float32));
     EXPECT_FALSE(supports_value_type(staged, Operation::Quantize, ValueType::Signed32));
@@ -239,7 +240,7 @@ TEST(BenchmarkFramework, StageContractsPreserveSignedAndUnsignedIntermediateType
     EXPECT_FALSE(supports_value_type(staged, Operation::Pack, ValueType::Float32));
 }
 
-TEST(BenchmarkFramework, CapabilityFilteringDoesNotInstantiateUnsupportedProductionWidths) {
+TEST(BenchmarkFramework, CapabilityFilteringTracksScalarWidthsAndUnsafeSimdConfigurations) {
     using namespace pernix::validation;
     const auto* scalar = find_backend(pernix::Backend::Fallback);
     ASSERT_NE(scalar, nullptr);
@@ -251,11 +252,17 @@ TEST(BenchmarkFramework, CapabilityFilteringDoesNotInstantiateUnsupportedProduct
                   AvailabilityReason::Available);
         EXPECT_EQ(configuration_reason(*avx2, Operation::Compress, 17, 256, ValueType::Float32, SignMode::NotApplicable),
                   AvailabilityReason::OperationConfigurationUnsupported);
+        EXPECT_EQ(configuration_reason(*avx2, Operation::Compress, 1, 64, ValueType::Float32, SignMode::NotApplicable),
+                  AvailabilityReason::OperationConfigurationUnsupported);
     }
     EXPECT_EQ(configuration_reason(*scalar, Operation::Compress, 25, 64, ValueType::Float32, SignMode::NotApplicable),
-              AvailabilityReason::BitWidthUnsupported);
-    EXPECT_EQ(configuration_reason(*scalar, Operation::Quantize, 12, 64, ValueType::Float32, SignMode::NotApplicable),
-              AvailabilityReason::OperationUnsupported);
+              AvailabilityReason::Available);
+    EXPECT_EQ(configuration_reason(*scalar, Operation::Compress, 32, 1024, ValueType::Float64, SignMode::NotApplicable),
+              AvailabilityReason::Available);
+    EXPECT_EQ(configuration_reason(*scalar, Operation::Quantize, 32, 64, ValueType::Float32, SignMode::NotApplicable),
+              AvailabilityReason::Available);
+    EXPECT_EQ(configuration_reason(*scalar, Operation::Pack, 32, 1024, ValueType::Raw32, SignMode::NotApplicable),
+              AvailabilityReason::Available);
     EXPECT_EQ(configuration_reason(*scalar, Operation::Compress, 12, 96, ValueType::Float32, SignMode::NotApplicable),
               AvailabilityReason::BlockSizeUnsupported);
     EXPECT_EQ(configuration_reason(*scalar, Operation::Compress, 12, 64, ValueType::Float64, SignMode::NotApplicable, true, true),
@@ -393,6 +400,8 @@ TEST(BenchmarkFramework, BenchmarkNamesEncodeOnlyApplicableDimensions) {
     };
     BenchmarkCase api           = compression;
     api.measurement_mode        = MeasurementMode::Api;
+    BenchmarkCase staged        = compression;
+    staged.pipeline_strategy   = PipelineStrategy::Staged;
     BenchmarkCase decompression = compression;
     decompression.operation     = pernix::validation::Operation::Decompress;
     decompression.sign_mode     = pernix::validation::SignMode::Unsigned;
@@ -400,8 +409,19 @@ TEST(BenchmarkFramework, BenchmarkNamesEncodeOnlyApplicableDimensions) {
     EXPECT_NE(compression_name.find("/compress/kernel/f32/"), std::string::npos);
     EXPECT_EQ(compression_name.find("/signed/"), std::string::npos);
     EXPECT_NE(benchmark_name(api), compression_name);
+    EXPECT_NE(benchmark_name(staged).find("/pipeline:staged/"), std::string::npos);
     EXPECT_NE(benchmark_name(decompression).find("/decompress/kernel/f32/unsigned/"), std::string::npos);
     EXPECT_EQ(benchmark_name(compression).find("threads:"), std::string::npos);
+
+    BenchmarkCase quantization = compression;
+    quantization.operation     = pernix::validation::Operation::Quantize;
+    const auto quantization_name = benchmark_name(quantization);
+    EXPECT_NE(quantization_name.find("/quantize/kernel/f32/bits:12/size:4096"), std::string::npos);
+    EXPECT_EQ(quantization_name.find("/block:"), std::string::npos);
+    BenchmarkCase packing = compression;
+    packing.operation      = pernix::validation::Operation::Pack;
+    packing.value_type     = pernix::validation::ValueType::Raw32;
+    EXPECT_NE(benchmark_name(packing).find("/pack/kernel/u32/bits:12/block:64"), std::string::npos);
 
     compression.execution_policy  = pernix::validation::ExecutionPolicy::OpenMp;
     compression.requested_threads = 4;

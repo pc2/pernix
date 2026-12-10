@@ -1,4 +1,5 @@
 #include <pernix/pernix.hpp>
+#include "../validation/oracle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -306,9 +307,9 @@ TEST(DeterministicCorrectnessTest, SignValuesFalseUsesUnsignedPackedValuesForAll
                                                                 unsigned_values_f64.data(), false),
                   PERNIX_STATUS_OK);
 
-        const float expected_unsigned = static_cast<float>((1U << bit_width) - 1U);
+        const float expected_unsigned = static_cast<float>(pernix::validation::raw_value_mask(bit_width));
         EXPECT_TRUE(std::ranges::all_of(unsigned_values, [expected_unsigned](const float value) { return value == expected_unsigned; }));
-        const double expected_unsigned_f64 = static_cast<double>((1U << bit_width) - 1U);
+        const double expected_unsigned_f64 = static_cast<double>(pernix::validation::raw_value_mask(bit_width));
         EXPECT_TRUE(std::ranges::all_of(unsigned_values_f64,
                                         [expected_unsigned_f64](const double value) { return value == expected_unsigned_f64; }));
 

@@ -12,6 +12,70 @@
 namespace pernix::detail {
 template <>
 struct backend_implementation<backend::Scalar> {
+    template <unsigned Bits, typename FloatT>
+    static void quantize_unchecked(const std::span<const FloatT> input, const FloatT inverse_scale,
+                                   const std::span<SignedQuantizedValue> output) noexcept {
+        scalar::quantize_unchecked<Bits>(input, inverse_scale, output);
+    }
+
+    template <unsigned Bits, typename FloatT>
+    static pernix_status quantize(const std::span<const FloatT> input, const FloatT inverse_scale,
+                                  const std::span<SignedQuantizedValue> output) {
+        return scalar::quantize<Bits>(input, inverse_scale, output);
+    }
+
+    template <unsigned Bits, typename IntegerT, typename FloatT>
+    static pernix_status dequantize(const std::span<const IntegerT> input, const FloatT scale, const std::span<FloatT> output) {
+        return scalar::dequantize<Bits>(input, scale, output);
+    }
+
+    template <unsigned Bits, typename IntegerT, typename FloatT>
+    static void dequantize_unchecked(const std::span<const IntegerT> input, const FloatT scale,
+                                     const std::span<FloatT> output) noexcept {
+        scalar::dequantize_unchecked<Bits>(input, scale, output);
+    }
+
+    template <unsigned Bits, usize BlockBytes, typename IntegerT>
+    static pernix_status pack(const std::span<const IntegerT> input, const std::span<u8> output) {
+        return scalar::pack_block<Bits, BlockBytes>(input, output);
+    }
+
+    template <unsigned Bits, usize BlockBytes, typename IntegerT>
+    static void pack_unchecked(const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
+        scalar::pack_block_unchecked<Bits, BlockBytes>(input, output);
+    }
+
+    template <unsigned Bits, usize BlockBytes>
+    static pernix_status unpack(const std::span<const u8> input, const std::span<RawPackedValue> output) {
+        return scalar::unpack_block<Bits, BlockBytes>(input, output);
+    }
+
+    template <unsigned Bits, usize BlockBytes>
+    static void unpack_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
+        scalar::unpack_block_unchecked<Bits, BlockBytes>(input, output);
+    }
+
+    template <unsigned Bits, usize BlockBytes, typename IntegerT>
+    static pernix_status pack_blocks(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks) {
+        return scalar::pack_blocks<Bits, BlockBytes>(input, output, blocks);
+    }
+
+    template <unsigned Bits, usize BlockBytes, typename IntegerT>
+    static void pack_blocks_unchecked(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks) noexcept {
+        scalar::pack_blocks_unchecked<Bits, BlockBytes>(input, output, blocks);
+    }
+
+    template <unsigned Bits, usize BlockBytes>
+    static pernix_status unpack_blocks(const std::span<const u8> input, const std::span<RawPackedValue> output, const u32 blocks) {
+        return scalar::unpack_blocks<Bits, BlockBytes>(input, output, blocks);
+    }
+
+    template <unsigned Bits, usize BlockBytes>
+    static void unpack_blocks_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output,
+                                        const u32 blocks) noexcept {
+        scalar::unpack_blocks_unchecked<Bits, BlockBytes>(input, output, blocks);
+    }
+
     template <unsigned Bits, usize BlockBytes, typename FloatT>
     static pernix_status compress_block(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output) {
         using Layout      = BlockLayout<Bits, BlockBytes>;

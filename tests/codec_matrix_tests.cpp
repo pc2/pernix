@@ -1,4 +1,5 @@
 #include <pernix/pernix.hpp>
+#include "../validation/oracle.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <random>
 #include <span>
 #include <sstream>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,7 +30,7 @@ struct CodecCase {
 
 std::vector<CodecCase> make_codec_cases() {
     std::vector<CodecCase> cases;
-    cases.reserve(24 * kBlockSizes.size() * 2);
+    cases.reserve(32 * kBlockSizes.size() * 2);
     for (u8 bit_width = pernix::min_bit_width(); bit_width <= pernix::max_bit_width(); ++bit_width) {
         for (const u32 block_size : kBlockSizes) {
             cases.push_back({bit_width, block_size, false});
@@ -63,11 +65,11 @@ u32 test_seed() {
 }
 
 i32 minimum_code(const u8 bit_width) {
-    return bit_width == 1 ? 0 : -(1 << (bit_width - 1));
+    return static_cast<i32>(pernix::validation::signed_minimum(bit_width));
 }
 
 i32 maximum_code(const u8 bit_width) {
-    return bit_width == 1 ? 1 : (1 << (bit_width - 1)) - 1;
+    return static_cast<i32>(pernix::validation::signed_maximum(bit_width));
 }
 
 std::vector<i32> make_codes(const CodecCase& test_case, const u32 seed) {
@@ -76,7 +78,7 @@ std::vector<i32> make_codes(const CodecCase& test_case, const u32 seed) {
     const i32 minimum            = minimum_code(test_case.bit_width);
     const i32 maximum            = maximum_code(test_case.bit_width);
     std::mt19937 generator(seed);
-    const u32 code_range = static_cast<u32>(maximum - minimum) + 1U;
+    const u32 mask = pernix::validation::raw_value_mask(test_case.bit_width);
 
     std::vector<i32> codes(elements);
     for (u32 index = 0; index < elements; ++index) {
@@ -94,60 +96,8 @@ std::vector<i32> make_codes(const CodecCase& test_case, const u32 seed) {
                 codes[index] = test_case.bit_width == 1 ? 1 : -1;
                 break;
             default:
-                codes[index] = minimum + static_cast<i32>(generator() % code_range);
+                codes[index] = pernix::validation::interpret_signed(generator() & mask, test_case.bit_width);
                 break;
-        }
-    }
-    return codes;
-}
-
-// Deliberately slow bit-at-a-time reference. It does not use the production packer.
-std::vector<u8> reference_pack(const std::vector<i32>& codes, const u8 bit_width, const u32 block_size) {
-    const u32 elements_per_block = (block_size * 8U) / bit_width;
-    const u32 blocks             = static_cast<u32>(codes.size()) / elements_per_block;
-    std::vector<u8> packed(static_cast<usize>(blocks) * block_size, 0);
-    const u32 mask = (1U << bit_width) - 1U;
-
-    for (u32 block = 0; block < blocks; ++block) {
-        const usize output_offset = static_cast<usize>(block) * block_size;
-        const usize input_offset  = static_cast<usize>(block) * elements_per_block;
-        for (u32 element = 0; element < elements_per_block; ++element) {
-            const u32 raw         = static_cast<u32>(codes[input_offset + element]) & mask;
-            const usize first_bit = static_cast<usize>(element) * bit_width;
-            for (u8 bit = 0; bit < bit_width; ++bit) {
-                if (((raw >> bit) & 1U) != 0U) {
-                    const usize output_bit = first_bit + bit;
-                    packed[output_offset + (output_bit / 8U)] |= static_cast<u8>(1U << (output_bit % 8U));
-                }
-            }
-        }
-    }
-    return packed;
-}
-
-std::vector<i32> reference_unpack(const std::vector<u8>& packed, const u8 bit_width, const u32 block_size, const u32 blocks,
-                                  const bool sign_values) {
-    const u32 elements_per_block = (block_size * 8U) / bit_width;
-    const u32 mask               = (1U << bit_width) - 1U;
-    std::vector<i32> codes(static_cast<usize>(elements_per_block) * blocks);
-
-    for (u32 block = 0; block < blocks; ++block) {
-        const usize input_offset  = static_cast<usize>(block) * block_size;
-        const usize output_offset = static_cast<usize>(block) * elements_per_block;
-        for (u32 element = 0; element < elements_per_block; ++element) {
-            const usize first_bit = static_cast<usize>(element) * bit_width;
-            u32 raw               = 0;
-            for (u8 bit = 0; bit < bit_width; ++bit) {
-                const usize input_bit = first_bit + bit;
-                const u32 value       = (packed[input_offset + (input_bit / 8U)] >> (input_bit % 8U)) & 1U;
-                raw |= value << bit;
-            }
-
-            if (sign_values && bit_width > 1 && (raw & (1U << (bit_width - 1U))) != 0U) {
-                codes[output_offset + element] = static_cast<i32>(raw) - static_cast<i32>(1U << bit_width);
-            } else {
-                codes[output_offset + element] = static_cast<i32>(raw & mask);
-            }
         }
     }
     return codes;
@@ -201,6 +151,14 @@ void check_backend_matrix(const CodecCase& test_case, const u32 seed, const std:
 
     std::vector<FloatT> input(source_codes.size());
     std::transform(source_codes.begin(), source_codes.end(), input.begin(), [](const i32 value) { return static_cast<FloatT>(value); });
+    std::vector<FloatT> expected_signed(source_codes.size());
+    std::vector<FloatT> expected_unsigned(source_codes.size());
+    ASSERT_TRUE(pernix::validation::dequantize_oracle(std::span<const u8>(reference_bytes), test_case.bit_width,
+                                                       test_case.block_size, kBlockCount, FloatT{1}, true,
+                                                       std::span<FloatT>(expected_signed)));
+    ASSERT_TRUE(pernix::validation::dequantize_oracle(std::span<const u8>(reference_bytes), test_case.bit_width,
+                                                       test_case.block_size, kBlockCount, FloatT{1}, false,
+                                                       std::span<FloatT>(expected_unsigned)));
 
     for (const pernix::Backend backend : backends) {
         pernix::Dispatcher dispatcher;
@@ -212,30 +170,34 @@ void check_backend_matrix(const CodecCase& test_case, const u32 seed, const std:
 
         SCOPED_TRACE("backend=" + backend_name(backend));
         std::vector<FloatT> restored(source_codes.size());
-        ASSERT_EQ(dispatcher.decompress_blocks(test_case.bit_width, test_case.block_size, std::span<const u8>(reference_bytes), FloatT{1},
-                                               std::span<FloatT>(restored), kBlockCount, true),
-                  PERNIX_STATUS_OK);
-        for (usize index = 0; index < source_codes.size(); ++index) {
-            EXPECT_EQ(restored[index], static_cast<FloatT>(source_codes[index])) << "element=" << index << ", seed=" << seed;
+        const pernix::Status decompress_status = dispatcher.decompress_blocks(
+            test_case.bit_width, test_case.block_size, std::span<const u8>(reference_bytes), FloatT{1}, std::span<FloatT>(restored),
+            kBlockCount, true);
+        if (decompress_status == PERNIX_STATUS_OK) {
+            EXPECT_EQ(restored, expected_signed) << "seed=" << seed;
+        } else {
+            EXPECT_EQ(decompress_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) << "backend=" << backend_name(backend);
         }
 
         std::vector<FloatT> unsigned_restored(source_codes.size());
-        ASSERT_EQ(dispatcher.decompress_blocks(test_case.bit_width, test_case.block_size, std::span<const u8>(reference_bytes), FloatT{1},
-                                               std::span<FloatT>(unsigned_restored), kBlockCount, false),
-                  PERNIX_STATUS_OK);
-        const auto expected_unsigned = reference_unpack(reference_bytes, test_case.bit_width, test_case.block_size, kBlockCount, false);
-        for (usize index = 0; index < expected_unsigned.size(); ++index) {
-            EXPECT_EQ(unsigned_restored[index], static_cast<FloatT>(expected_unsigned[index])) << "element=" << index << ", seed=" << seed;
+        const pernix::Status unsigned_status = dispatcher.decompress_blocks(
+            test_case.bit_width, test_case.block_size, std::span<const u8>(reference_bytes), FloatT{1},
+            std::span<FloatT>(unsigned_restored), kBlockCount, false);
+        if (unsigned_status == PERNIX_STATUS_OK) {
+            EXPECT_EQ(unsigned_restored, expected_unsigned) << "seed=" << seed;
+        } else {
+            EXPECT_EQ(unsigned_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) << "backend=" << backend_name(backend);
         }
 
         const u32 elements_per_block = (test_case.block_size * 8U) / test_case.bit_width;
         std::vector<FloatT> single_restored(elements_per_block);
-        ASSERT_EQ(dispatcher.decompress_block(test_case.bit_width, test_case.block_size,
-                                              std::span<const u8>(reference_bytes).first(test_case.block_size), FloatT{1},
-                                              std::span<FloatT>(single_restored), true),
-                  PERNIX_STATUS_OK);
-        for (u32 index = 0; index < elements_per_block; ++index) {
-            EXPECT_EQ(single_restored[index], static_cast<FloatT>(source_codes[index])) << "element=" << index << ", seed=" << seed;
+        const pernix::Status single_decompress_status = dispatcher.decompress_block(
+            test_case.bit_width, test_case.block_size, std::span<const u8>(reference_bytes).first(test_case.block_size), FloatT{1},
+            std::span<FloatT>(single_restored), true);
+        if (single_decompress_status == PERNIX_STATUS_OK) {
+            EXPECT_TRUE(std::equal(single_restored.begin(), single_restored.end(), expected_signed.begin())) << "seed=" << seed;
+        } else {
+            EXPECT_EQ(single_decompress_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) << "backend=" << backend_name(backend);
         }
 
         std::vector<u8> compressed(reference_bytes.size());
@@ -245,16 +207,16 @@ void check_backend_matrix(const CodecCase& test_case, const u32 seed, const std:
         const pernix::Status single_compress_status =
             dispatcher.compress_block(test_case.bit_width, test_case.block_size, std::span<const FloatT>(input).first(elements_per_block),
                                       FloatT{1}, std::span<u8>(single_compressed));
-        if (backend == pernix::Backend::Arm64Neon || backend == pernix::Backend::Arm64Sve) {
-            EXPECT_EQ(compress_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
-            EXPECT_EQ(single_compress_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
-        } else {
-            ASSERT_EQ(compress_status, PERNIX_STATUS_OK)
-                << "bit_width=" << static_cast<u32>(test_case.bit_width) << ", block_size=" << test_case.block_size;
+        if (compress_status == PERNIX_STATUS_OK) {
             ASSERT_EQ(single_compress_status, PERNIX_STATUS_OK)
                 << "bit_width=" << static_cast<u32>(test_case.bit_width) << ", block_size=" << test_case.block_size;
             EXPECT_EQ(compressed, reference_bytes);
             EXPECT_TRUE(std::equal(single_compressed.begin(), single_compressed.end(), reference_bytes.begin()));
+        } else {
+            EXPECT_EQ(compress_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION)
+                << "bit_width=" << static_cast<u32>(test_case.bit_width) << ", block_size=" << test_case.block_size;
+            EXPECT_EQ(single_compress_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION)
+                << "bit_width=" << static_cast<u32>(test_case.bit_width) << ", block_size=" << test_case.block_size;
         }
     }
 }
@@ -268,10 +230,12 @@ void check_codec_case(const CodecCase& test_case) {
             << (test_case.use_double ? 64 : 32) << ", seed=" << seed;
     SCOPED_TRACE(context.str());
 
-    const std::vector<i32> source_codes  = make_codes(test_case, seed);
-    const std::vector<u8> expected_bytes = reference_pack(source_codes, test_case.bit_width, test_case.block_size);
+    const std::vector<i32> source_codes = make_codes(test_case, seed);
     std::vector<FloatT> input(source_codes.size());
     std::transform(source_codes.begin(), source_codes.end(), input.begin(), [](const i32 value) { return static_cast<FloatT>(value); });
+    std::vector<u8> expected_bytes(static_cast<usize>(test_case.block_size) * kBlockCount);
+    ASSERT_TRUE(pernix::validation::compress_oracle(std::span<const FloatT>(input), test_case.bit_width, test_case.block_size,
+                                                    FloatT{1}, std::span<u8>(expected_bytes)));
 
     pernix::Dispatcher fallback;
     ASSERT_EQ(pernix::Dispatcher::create(pernix::Backend::Fallback, fallback), PERNIX_STATUS_OK);
@@ -282,23 +246,26 @@ void check_codec_case(const CodecCase& test_case) {
               PERNIX_STATUS_OK);
     EXPECT_EQ(compressed, expected_bytes);
 
+    std::vector<FloatT> expected_signed(source_codes.size());
+    std::vector<FloatT> expected_unsigned(source_codes.size());
+    ASSERT_TRUE(pernix::validation::dequantize_oracle(std::span<const u8>(expected_bytes), test_case.bit_width,
+                                                       test_case.block_size, kBlockCount, FloatT{1}, true,
+                                                       std::span<FloatT>(expected_signed)));
+    ASSERT_TRUE(pernix::validation::dequantize_oracle(std::span<const u8>(expected_bytes), test_case.bit_width,
+                                                       test_case.block_size, kBlockCount, FloatT{1}, false,
+                                                       std::span<FloatT>(expected_unsigned)));
+
     std::vector<FloatT> restored(source_codes.size());
     ASSERT_EQ(fallback.decompress_blocks(test_case.bit_width, test_case.block_size, std::span<const u8>(expected_bytes), FloatT{1},
                                          std::span<FloatT>(restored), kBlockCount, true),
               PERNIX_STATUS_OK);
-    for (usize index = 0; index < source_codes.size(); ++index) {
-        EXPECT_EQ(restored[index], static_cast<FloatT>(source_codes[index])) << "element=" << index;
-    }
+    EXPECT_EQ(restored, expected_signed);
 
-    const std::vector<i32> expected_unsigned =
-        reference_unpack(expected_bytes, test_case.bit_width, test_case.block_size, kBlockCount, false);
     std::vector<FloatT> unsigned_restored(source_codes.size());
     ASSERT_EQ(fallback.decompress_blocks(test_case.bit_width, test_case.block_size, std::span<const u8>(expected_bytes), FloatT{1},
                                          std::span<FloatT>(unsigned_restored), kBlockCount, false),
               PERNIX_STATUS_OK);
-    for (usize index = 0; index < expected_unsigned.size(); ++index) {
-        EXPECT_EQ(unsigned_restored[index], static_cast<FloatT>(expected_unsigned[index])) << "element=" << index;
-    }
+    EXPECT_EQ(unsigned_restored, expected_unsigned);
 
     const u32 elements_per_block = (test_case.block_size * 8U) / test_case.bit_width;
     std::vector<u8> single_block(test_case.block_size);
@@ -311,9 +278,7 @@ void check_codec_case(const CodecCase& test_case) {
     ASSERT_EQ(fallback.decompress_block(test_case.bit_width, test_case.block_size, std::span<const u8>(single_block), FloatT{1},
                                         std::span<FloatT>(single_restored), true),
               PERNIX_STATUS_OK);
-    for (u32 index = 0; index < elements_per_block; ++index) {
-        EXPECT_EQ(single_restored[index], static_cast<FloatT>(source_codes[index])) << "element=" << index;
-    }
+    EXPECT_TRUE(std::equal(single_restored.begin(), single_restored.end(), expected_signed.begin()));
 
     const FloatT minimum = static_cast<FloatT>(minimum_code(test_case.bit_width));
     const FloatT maximum = static_cast<FloatT>(maximum_code(test_case.bit_width));
@@ -322,14 +287,13 @@ void check_codec_case(const CodecCase& test_case) {
         static_cast<FloatT>(0.5), static_cast<FloatT>(1.5), maximum - FloatT{0.5}, maximum + FloatT{0.5},     maximum + FloatT{1},
     };
     std::vector<FloatT> boundary_input(elements_per_block);
-    std::vector<i32> boundary_codes(elements_per_block);
     for (u32 index = 0; index < elements_per_block; ++index) {
         const FloatT value    = boundary_values[index % boundary_values.size()];
         boundary_input[index] = value;
-        const FloatT rounded  = std::clamp(std::nearbyint(value), minimum, maximum);
-        boundary_codes[index] = static_cast<i32>(rounded);
     }
-    const std::vector<u8> boundary_reference = reference_pack(boundary_codes, test_case.bit_width, test_case.block_size);
+    std::vector<u8> boundary_reference(test_case.block_size);
+    ASSERT_TRUE(pernix::validation::compress_oracle(std::span<const FloatT>(boundary_input), test_case.bit_width,
+                                                    test_case.block_size, FloatT{1}, std::span<u8>(boundary_reference)));
     std::vector<u8> boundary_compressed(test_case.block_size);
     ASSERT_EQ(fallback.compress_block(test_case.bit_width, test_case.block_size, std::span<const FloatT>(boundary_input), FloatT{1},
                                       std::span<u8>(boundary_compressed)),
@@ -414,6 +378,36 @@ TEST(DispatcherContractTest, RejectsInvalidBackendAndPreservesMoveOwnership) {
     pernix::Dispatcher moved(std::move(output));
     EXPECT_TRUE(moved.configured());
     EXPECT_FALSE(output.configured());
+}
+
+TEST(DispatcherCapabilityTest, RejectsUnsafeAvx2StoresAndAutoFallsBackForWidthsAboveSimdLimits) {
+    pernix::Dispatcher avx2;
+    if (pernix::Dispatcher::create(pernix::Backend::X86Avx2, avx2) != PERNIX_STATUS_OK) {
+        GTEST_SKIP() << "AVX2 is not available on this host";
+    }
+
+    constexpr std::array<std::pair<u8, u32>, 18> unsafe_avx2_configs{
+        std::pair<u8, u32>{1, 64},   {2, 64},    {9, 64},    {21, 64},  {1, 128},  {2, 128},  {9, 128},  {21, 128}, {1, 256},
+        {2, 256},                  {5, 256},    {17, 256},  {1, 512},  {2, 512},  {5, 512},  {17, 512}, {1, 1024}, {2, 1024},
+    };
+    for (const auto [bits, block_bytes] : unsafe_avx2_configs) {
+        const usize values = pernix::detail::elements_per_block(bits, block_bytes);
+        std::vector<float> input(values, 0.5F);
+        std::vector<u8> output(block_bytes, 0xa5U);
+        EXPECT_EQ(avx2.compress_block(bits, block_bytes, std::span<const float>(input), 1.0F, std::span<u8>(output)),
+                  PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION)
+            << "bits=" << static_cast<unsigned>(bits) << ", block=" << block_bytes;
+    }
+
+    pernix::Dispatcher automatic;
+    ASSERT_EQ(pernix::Dispatcher::create(pernix::Backend::Auto, automatic), PERNIX_STATUS_OK);
+    for (const u8 bits : {u8{25}, u8{26}, u8{27}, u8{28}, u8{29}, u8{30}, u8{31}, u8{32}}) {
+        const usize values = pernix::detail::elements_per_block(bits, 64);
+        std::vector<double> input(values, 0.5);
+        std::vector<u8> packed(64);
+        EXPECT_EQ(automatic.compress_block(bits, 64, std::span<const double>(input), 1.0, std::span<u8>(packed)), PERNIX_STATUS_OK)
+            << "bits=" << static_cast<unsigned>(bits);
+    }
 }
 
 TEST(BackendAvailabilityTest, RequiredBackendsAreAvailableWhenConfiguredByCtest) {

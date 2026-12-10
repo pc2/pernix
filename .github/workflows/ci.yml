@@ -282,10 +282,17 @@ jobs:
       - name: List benchmark cases
         run: |
           build-bench/benchmarks/pernix-bench \
-            --pernix-suite=smoke --pernix-bits=12 --pernix-sizes=4096 \
+            --pernix-suite=smoke --pernix-bits=1,9,24,25,31,32 --pernix-sizes=4096 \
             --benchmark_list_tests=true > "$RUNNER_TEMP/pernix-benchmark-list.txt"
           grep -q '^cpu/scalar/compress/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
           grep -q '^cpu/scalar/decompress/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '^cpu/scalar/quantize/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '^cpu/scalar/dequantize/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '^cpu/scalar/pack/kernel/i32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '^cpu/scalar/unpack/kernel/u32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q 'bits:25' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q 'bits:32' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+          grep -q '/pipeline:staged/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
 
       - name: Run benchmark and validate JSON metadata and counters
         env:
@@ -296,8 +303,8 @@ jobs:
             thread_args=(--pernix-threads=1,2)
           fi
           build-bench/benchmarks/pernix-bench \
-            --pernix-suite=smoke --pernix-bits=12 --pernix-sizes=4096 "${thread_args[@]}" \
+            --pernix-suite=smoke --pernix-bits=1,9,24,25,31,32 --pernix-sizes=4096 "${thread_args[@]}" \
             --benchmark_min_time=0.001s --benchmark_repetitions=1 \
             --benchmark_filter='.*' \
             --benchmark_out="$RUNNER_TEMP/pernix-benchmark.json" --benchmark_out_format=json
-          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); b=[x for x in d["benchmarks"] if x.get("run_type")=="iteration"]; c=d["context"]; assert b; assert len(b)==len(d["benchmarks"]); assert all(not x.get("error_occurred") and not x.get("skipped") for x in b); assert all(k in c for k in ("compiler", "git_commit", "cpu_model", "backend_registry", "dataset_seed")); assert all(k in b[0] for k in ("values_per_second", "blocks_per_second", "ns_per_value", "logical_GiB_per_second", "input_GiB_per_second", "output_GiB_per_second", "actual_threads")); assert any("compress" in x["name"] for x in b); assert any("decompress" in x["name"] for x in b)' "$RUNNER_TEMP/pernix-benchmark.json"
+          python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])); b=[x for x in d["benchmarks"] if x.get("run_type")=="iteration"]; c=d["context"]; names=[x["name"] for x in b]; ops={n.split("/")[2] for n in names}; assert b; assert len(b)==len(d["benchmarks"]); assert all(not x.get("error_occurred") and not x.get("skipped") for x in b); assert all(k in c for k in ("compiler", "git_commit", "cpu_model", "backend_registry", "dataset_seed")); assert all(k in b[0] for k in ("values_per_second", "blocks_per_second", "ns_per_value", "logical_GiB_per_second", "input_GiB_per_second", "output_GiB_per_second", "actual_threads")); assert {"compress","decompress","quantize","dequantize","pack","unpack"} <= ops; assert all(any("bits:"+w in n for n in names) for w in ("1","9","24","25","31","32")); assert any("/pipeline:staged/" in n for n in names); assert os.environ["OPENMP_MODE"] != "enabled" or any("/openmp/" in n for n in names)' "$RUNNER_TEMP/pernix-benchmark.json"

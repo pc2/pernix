@@ -7,10 +7,10 @@ int main(void) {
         elements   = (block_size * 8) / bit_width
     };
 
-    if (pernix_min_bit_width() != 1 || pernix_max_bit_width() != 24) {
+    if (pernix_min_bit_width() != 1 || pernix_max_bit_width() != 32) {
         return 1;
     }
-    if (!pernix_is_valid_bit_width(bit_width) || pernix_is_valid_bit_width(25)) {
+    if (!pernix_is_valid_bit_width(bit_width) || !pernix_is_valid_bit_width(32) || pernix_is_valid_bit_width(33)) {
         return 1;
     }
     if (pernix_compressed_block_size() != 64 || pernix_elements_per_block(bit_width) != elements) {

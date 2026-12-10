@@ -4,6 +4,11 @@
 
 struct pernix_dispatcher {
     pernix::Backend backend;
+    pernix::Backend requested;
+
+    pernix::Backend operation_backend() const noexcept {
+        return requested == pernix::Backend::Auto ? pernix::Backend::Auto : backend;
+    }
 };
 
 extern "C" {
@@ -76,7 +81,7 @@ pernix_status pernix_dispatcher_create(pernix_backend backend, pernix_dispatcher
         return status;
     }
 
-    auto* created = new (std::nothrow) pernix_dispatcher{resolved};
+    auto* created = new (std::nothrow) pernix_dispatcher{resolved, static_cast<pernix::Backend>(backend)};
     if (created == nullptr) {
         return PERNIX_STATUS_OUT_OF_MEMORY;
     }
@@ -101,7 +106,7 @@ pernix_status pernix_compress_block_f32(const pernix_dispatcher* dispatcher, u8 
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::compress_block(dispatcher->backend, bit_width, block_size, input, scale, output);
+    return pernix::detail::compress_block(dispatcher->operation_backend(), bit_width, block_size, input, scale, output);
 }
 
 pernix_status pernix_compress_blocks_f32(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input, float scale,
@@ -109,7 +114,7 @@ pernix_status pernix_compress_blocks_f32(const pernix_dispatcher* dispatcher, u8
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::compress_blocks(dispatcher->backend, bit_width, block_size, input, scale, output, blocks);
+    return pernix::detail::compress_blocks(dispatcher->operation_backend(), bit_width, block_size, input, scale, output, blocks);
 }
 
 pernix_status pernix_decompress_block_f32(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input, float scale,
@@ -117,7 +122,7 @@ pernix_status pernix_decompress_block_f32(const pernix_dispatcher* dispatcher, u
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::decompress_block(dispatcher->backend, bit_width, block_size, input, scale, output, sign_values);
+    return pernix::detail::decompress_block(dispatcher->operation_backend(), bit_width, block_size, input, scale, output, sign_values);
 }
 
 pernix_status pernix_decompress_blocks_f32(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input,
@@ -125,7 +130,7 @@ pernix_status pernix_decompress_blocks_f32(const pernix_dispatcher* dispatcher, 
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::decompress_blocks(dispatcher->backend, bit_width, block_size, input, scale, output, blocks, sign_values);
+    return pernix::detail::decompress_blocks(dispatcher->operation_backend(), bit_width, block_size, input, scale, output, blocks, sign_values);
 }
 
 pernix_status pernix_compress_block_f64(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input, double scale,
@@ -133,7 +138,7 @@ pernix_status pernix_compress_block_f64(const pernix_dispatcher* dispatcher, u8 
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::compress_block(dispatcher->backend, bit_width, block_size, input, scale, output);
+    return pernix::detail::compress_block(dispatcher->operation_backend(), bit_width, block_size, input, scale, output);
 }
 
 pernix_status pernix_compress_blocks_f64(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input, double scale,
@@ -141,7 +146,7 @@ pernix_status pernix_compress_blocks_f64(const pernix_dispatcher* dispatcher, u8
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::compress_blocks(dispatcher->backend, bit_width, block_size, input, scale, output, blocks);
+    return pernix::detail::compress_blocks(dispatcher->operation_backend(), bit_width, block_size, input, scale, output, blocks);
 }
 
 pernix_status pernix_decompress_block_f64(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input,
@@ -149,7 +154,7 @@ pernix_status pernix_decompress_block_f64(const pernix_dispatcher* dispatcher, u
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::decompress_block(dispatcher->backend, bit_width, block_size, input, scale, output, sign_values);
+    return pernix::detail::decompress_block(dispatcher->operation_backend(), bit_width, block_size, input, scale, output, sign_values);
 }
 
 pernix_status pernix_decompress_blocks_f64(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input,
@@ -157,6 +162,6 @@ pernix_status pernix_decompress_blocks_f64(const pernix_dispatcher* dispatcher, 
     if (dispatcher == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    return pernix::detail::decompress_blocks(dispatcher->backend, bit_width, block_size, input, scale, output, blocks, sign_values);
+    return pernix::detail::decompress_blocks(dispatcher->operation_backend(), bit_width, block_size, input, scale, output, blocks, sign_values);
 }
 }

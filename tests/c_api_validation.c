@@ -120,6 +120,10 @@ int main(void) {
                       PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH) != 0) {
         return 9;
     }
+    if (expect_status(pernix_compress_block_f32(dispatcher, 33, block_size, input_f32, 1.0f, compressed),
+                      PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH) != 0) {
+        return 33;
+    }
     if (expect_status(pernix_compress_block_f32(dispatcher, bit_width, 96, input_f32, 1.0f, compressed),
                       PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE) != 0) {
         return 10;
@@ -171,6 +175,34 @@ int main(void) {
     if (expect_status(pernix_decompress_blocks_f64(dispatcher, bit_width, block_size, compressed, 1.0, 0, 1, true),
                       PERNIX_STATUS_INVALID_ARGUMENT) != 0) {
         return 22;
+    }
+
+    if (expect_status(pernix_compress_block_f32(auto_dispatcher, 25, block_size, input_f32, 1.0f, compressed), PERNIX_STATUS_OK) != 0) {
+        return 29;
+    }
+
+    pernix_dispatcher* avx2_dispatcher = 0;
+    const pernix_status avx2_create = pernix_dispatcher_create(PERNIX_BACKEND_X86_AVX2, &avx2_dispatcher);
+    if (avx2_create == PERNIX_STATUS_OK) {
+        float avx2_input[512] = {0};
+        u8 guarded_output[block_size + 32];
+        memset(guarded_output, 0xa5, sizeof(guarded_output));
+        if (expect_status(pernix_compress_block_f32(avx2_dispatcher, 1, block_size, avx2_input, 1.0f, guarded_output),
+                          PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) != 0 ||
+            expect_status(pernix_compress_blocks_f32(avx2_dispatcher, 1, block_size, avx2_input, 1.0f, guarded_output, 1),
+                          PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) != 0) {
+            pernix_dispatcher_destroy(avx2_dispatcher);
+            return 30;
+        }
+        for (u32 index = block_size; index < (u32)sizeof(guarded_output); ++index) {
+            if (guarded_output[index] != 0xa5) {
+                pernix_dispatcher_destroy(avx2_dispatcher);
+                return 31;
+            }
+        }
+        pernix_dispatcher_destroy(avx2_dispatcher);
+    } else if (avx2_create != PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) {
+        return 32;
     }
 
     pernix_dispatcher_destroy(dispatcher);

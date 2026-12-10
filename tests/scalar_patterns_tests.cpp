@@ -2,11 +2,13 @@
 #include <validation/oracle.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -60,5 +62,12 @@ TEST(ScalarQuantizationTest, AdjacentTiesAndSubnormalValues) {
                                      std::numeric_limits<float>::denorm_min(), -std::numeric_limits<float>::denorm_min(), -half};
     std::array<i32, 6> output{};
     ASSERT_EQ((pernix::Quantizer<pernix::backend::Scalar, 8, float>::quantize(input, 1.0F, output)), PERNIX_STATUS_OK);
+    EXPECT_EQ((output), (std::array<i32, 6>{0, 0, 1, 0, 0, 0}));
+
+    const double double_half = 0.5;
+    const std::array<double, 6> double_input{std::nextafter(double_half, 0.0), double_half, std::nextafter(double_half, 1.0),
+                                             std::numeric_limits<double>::denorm_min(), -std::numeric_limits<double>::denorm_min(),
+                                             -double_half};
+    ASSERT_EQ((pernix::Quantizer<pernix::backend::Scalar, 8, double>::quantize(double_input, 1.0, output)), PERNIX_STATUS_OK);
     EXPECT_EQ((output), (std::array<i32, 6>{0, 0, 1, 0, 0, 0}));
 }

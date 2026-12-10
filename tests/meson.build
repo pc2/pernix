@@ -27,6 +27,7 @@ compiled_tests = executable(
     'unpack_tables_tests.cpp',
     'codec_matrix_tests.cpp',
     'direct_backend_tests.cpp',
+    'scalar_patterns_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,
   dependencies: [pernix_dep, gtest_dep, validation_dep],

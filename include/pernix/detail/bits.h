@@ -2,13 +2,13 @@
 #define PERNIX_DETAIL_BITS_H
 
 #include <pernix/compat.h>
+#include <pernix/detail/integer_representation.hpp>
 
 namespace pernix::detail {
 template <u8 BitWidth>
 constexpr u32 low_bit_mask() {
-    static_assert(BitWidth >= 1, "low_bit_mask requires at least one bit");
-    static_assert(BitWidth < 32, "low_bit_mask requires fewer than 32 bits");
-    return (u32{1} << BitWidth) - 1u;
+    static_assert(BitWidth >= 1 && BitWidth <= 32, "low_bit_mask supports widths from 1 through 32");
+    return bit_mask<BitWidth>();
 }
 }  // namespace pernix::detail
 

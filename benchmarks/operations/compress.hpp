@@ -150,7 +150,7 @@ void run_compress(benchmark::State& state, const BenchmarkCase benchmark_case) {
     }
     add_counters(state, *workload,
                  benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp ? benchmark_case.requested_threads : 1,
-                 actual_threads);
+                 actual_threads, benchmark_case.operation);
 }
 }  // namespace pernix::benchmarks
 

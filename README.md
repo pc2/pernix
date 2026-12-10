@@ -14,31 +14,34 @@ The public API includes:
 
 ## Block Format
 
-The normal PERNIX block is exactly 64 bytes, or 512 bits. For bit width `N`, one block stores:
+The normal PERNIX block is exactly 64 bytes, or 512 bits. Scalar codec operations also accept 128-, 256-, 512-, and
+1024-byte blocks. For bit width `N`, one block stores:
 
 ```text
 elements_per_block = (64 * 8) / N
 ```
 
-Valid public bit widths are `1..24`. Public helpers expose these constants and calculations:
+Valid public bit widths are `1..32`. The scalar backend supports every width in this range for `float` and `double`.
+Public helpers expose these constants and calculations:
 
 * `pernix::compressed_block_size()` / `pernix_compressed_block_size()` returns `64`
 * `pernix::elements_per_block(bit_width)` / `pernix_elements_per_block(bit_width)` returns the 64-byte element count
-* `pernix::is_valid_bit_width(bit_width)` / `pernix_is_valid_bit_width(bit_width)` checks `1..24`
-* `pernix::min_bit_width()` and `pernix::max_bit_width()` return `1` and `24`
+* `pernix::is_valid_bit_width(bit_width)` / `pernix_is_valid_bit_width(bit_width)` checks `1..32`
+* `pernix::min_bit_width()` and `pernix::max_bit_width()` return `1` and `32`
 
-The implementation also accepts explicit block sizes `128`, `256`, `512`, and `1024` for internal/test coverage. The
-documented interchange format is the 64-byte block.
+The 64-byte block remains the documented interchange format. Multi-block calls retain block boundaries; each block is
+packed separately.
 
-Packed values are written as a byte stream, least-significant bits first within each value and byte. Compression
-zero-fills the output block before packing, so unused tail bits in a block are zero. When `sign_values=true`,
-decompression
-sign-extends each `N`-bit value before multiplying by scale. When `sign_values=false`, decompression treats the packed
-value as unsigned. For `bit_width == 1`, signed fallback compression clamps to binary `0/1`.
+Packed values are unsigned raw integers, written least-significant bits first within each value and byte. The format is
+little-endian and independent of native alignment or byte order. Compression clears unused tail bits and bytes. When
+`sign_values=true`, decompression sign-extends each `N`-bit value before multiplying by scale. When `sign_values=false`,
+decompression treats it as unsigned. Width one preserves the scalar format's special binary `0/1` semantics in both
+modes.
 
-The scalar fallback packs and unpacks byte-by-byte, so the serialized 64-byte block is not a native integer dump.
-Backends
-are expected to produce compatible blocks for the same inputs, bit width, scale, and sign mode.
+The scalar backend packs and unpacks with a portable word-at-a-time bitstream reader and writer. The serialized block
+is not a native integer dump. Existing SIMD backends remain limited to the widths and layouts their kernels support.
+Automatic dispatch falls back to scalar for widths 25–32. An explicit SIMD request for an unsupported or unsafe
+configuration returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
 
 ## Quantization And Scale
 
@@ -51,7 +54,7 @@ scale = bmax / (2^(N - 1) - 1)
 For `N == 1`, the denominator is treated as `1`. For `bmax == 0`, helper functions return a small positive scale rather
 than zero.
 
-The current compression API expects the inverse scale:
+The compression API expects the inverse scale:
 
 ```text
 quantized = round(input * inverse_scale)
@@ -69,8 +72,56 @@ Use these helpers to avoid mixing the two conventions:
 * C: `pernix_decompression_scale_f32`, `pernix_compression_scale_f32`, `pernix_inverse_scale_f32`
 * C f64: the same names with `_f64`
 
+The scalar quantizer multiplies in the input type (`float` or `double`), bounds the scaled value before calling
+`std::lrint`, and saturates to the width's exact signed integer limits. The default rounding mode is nearest-even; `lrint`
+follows the active floating-point rounding mode. NaN input maps to zero, infinities saturate to the applicable endpoint,
+and finite out-of-range values saturate. Width one uses the range `[0, 1]`. At width 32, float32 checks the rounded upper
+boundary before conversion, avoiding an out-of-range cast while preserving the original float32 multiplication.
+
 Scale arguments passed to compression and decompression must be finite and greater than zero. Zero, negative, NaN, or
 infinite scales return `PERNIX_STATUS_INVALID_ARGUMENT`.
+
+## Independent Scalar Operations
+
+`<pernix/pernix.hpp>` exposes typed stage APIs for quantization, dequantization, packing, and unpacking, as well as fused
+and staged pipelines. Quantization produces signed 32-bit values; packing stores their low `N` bits. Unpacking produces
+raw unsigned 32-bit values, which can be sign-extended before signed dequantization.
+
+```cpp
+constexpr unsigned bits = 12;
+constexpr std::size_t block_bytes = 64;
+constexpr std::size_t values = block_bytes * 8 / bits;
+using Scalar = pernix::backend::Scalar;
+
+std::array<float, values> input{};
+std::array<pernix::detail::SignedQuantizedValue, values> quantized{};
+std::array<pernix::detail::RawPackedValue, values> raw{};
+std::array<float, values> restored{};
+std::array<pernix::u8, block_bytes> compressed{};
+const float inverse_scale = 100.0F;
+const float scale = 1.0F / inverse_scale;
+
+using Quantizer = pernix::Quantizer<Scalar, bits, float>;
+using Packer = pernix::Packer<Scalar, bits, block_bytes, pernix::detail::SignedQuantizedValue>;
+using Unpacker = pernix::Unpacker<Scalar, bits, block_bytes>;
+using Dequantizer = pernix::Dequantizer<Scalar, bits, float>;
+
+Quantizer::quantize(input, inverse_scale, quantized);
+Packer::pack(quantized, compressed);
+Unpacker::unpack(compressed, raw);
+for (std::size_t i = 0; i < values; ++i) {
+    quantized[i] = pernix::detail::sign_extend<bits>(raw[i]);
+}
+Dequantizer::dequantize<pernix::detail::SignedQuantizedValue>(quantized, scale, restored);
+
+using Codec = pernix::Pipeline<Scalar, bits, block_bytes, float>;
+Codec::FusedCompressor::compress(input, inverse_scale, compressed);
+Codec::StagedDecompressor::decompress(compressed, scale, restored);
+```
+
+The stage methods operate on spans and support complete batches where the operation has block boundaries. The generic
+staged pipeline selects quantization, packing, unpacking, and dequantization policies independently at compile time;
+the standard `Compressor` and `Decompressor` remain the fused scalar path.
 
 ## API Contracts
 
@@ -80,7 +131,7 @@ Status values:
 
 * `PERNIX_STATUS_OK`: success
 * `PERNIX_STATUS_INVALID_ARGUMENT`: null pointer, invalid span size, zero block count, or invalid scale
-* `PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH`: bit width outside `1..24`
+* `PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH`: bit width outside `1..32`
 * `PERNIX_STATUS_UNSUPPORTED_BACKEND`: backend enum value is unknown
 * `PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE`: block size is not supported
 * `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`: backend or requested kernel is not built or is unavailable on this CPU
@@ -376,10 +427,8 @@ Meson's built-in `b_sanitize`, `b_coverage`, and `b_lto` options control instrum
 
 * Public documentation is centered on fixed 64-byte blocks; larger accepted block sizes are compatibility/internal
   paths.
-* Input values should be finite and within the intended quantization range for portable cross-backend behavior. The
-  scalar
-  fallback clamps NaN, infinity, and out-of-range scaled values, but that is not yet specified as a cross-backend
-  policy.
+* Scalar NaN, infinity, saturation, and rounding behavior is specified above. SIMD backends retain their own supported
+  width limits and may differ in floating-point details.
 * Scale must be positive and finite.
 * ARM64 compression backends are incomplete/stubbed.
 * `PERNIX_BACKEND_FALLBACK_STDPAR` is not exported by the compiled library target.
@@ -392,8 +441,10 @@ available optimized backend. Use `PERNIX_BACKEND_FALLBACK` when deterministic po
 important
 than backend selection.
 
-The recommended benchmark framework is integrated into this repository and uses Google Benchmark, Meson, shared
-capability filtering, deterministic validation data, JSON metadata, and optional OpenMP measurement. See
+The scalar implementation is the single portable backend and contains no explicit SIMD intrinsics. Compilers may
+autovectorize independent scalar loops. The benchmark framework measures all six scalar operations and compares fused
+and staged compression/decompression pipelines. It uses Google Benchmark, Meson, shared capability filtering,
+deterministic validation data, JSON metadata, and optional OpenMP measurement. See
 [benchmarks/README.md](benchmarks/README.md) for builds, suites, filters, profiling, and Slurm instructions. The
 separate [historical benchmark repository](https://github.com/pc2/pernix-benchmark) is retained for reproducing prior
 research results; it is not a dependency of the in-tree framework.

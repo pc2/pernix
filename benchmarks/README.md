@@ -6,11 +6,9 @@ GoogleTest. The benchmark executable is `benchmarks/pernix-bench` in a Meson bui
 
 ## Operations and backend registration
 
-The framework defines six operation categories: `compress`, `decompress`, `quantize`, `dequantize`, `pack`, and `unpack`.
-The current library exposes callable compression and decompression pipelines. Quantization plus packing, and unpacking
-plus dequantization, are fused in the current codec kernels; the benchmark does not invent isolated stage results. Those
-four categories remain represented in the shared contracts and are listed as unavailable until independent kernels and
-adapters exist.
+The framework benchmarks all six scalar operations: `compress`, `decompress`, `quantize`, `dequantize`, `pack`, and
+`unpack`. Compression/decompression have fused and staged scalar cases. Isolated scalar stage cases call the same typed
+interfaces exposed to C++ users; kernel cases call unchecked stage kernels after setup and correctness preflight.
 
 The development-time registry reads `pernix::internal::dispatch_registry::kBackendDescriptors`. Its metadata includes
 compiled implementations, CPU feature requirements, operation and type capabilities, widths, block sizes, signed and
@@ -21,31 +19,39 @@ for AVX2, BMI2, or AVX-512.
 
 Current callable operations are:
 
-| Operation | Implementations on x86 builds | Types | Sign modes | Native batch |
+| Operation | Implementations on x86 builds | Types | Sign modes | Batch support |
 |---|---|---|---|---|
-| Compression | Scalar, AVX2, BMI2 when compiled and supported at runtime | f32, f64 | Not applicable | Yes |
-| Decompression | Scalar, AVX2, BMI2 when compiled and supported at runtime | f32, f64 | Signed, unsigned | Yes |
-| Quantization | No independent adapter; fused into compression | — | — | — |
-| Dequantization | No independent adapter; fused into decompression | — | — | — |
-| Packing | No independent adapter; fused into compression | — | — | — |
-| Unpacking | No independent adapter; fused into decompression | — | — | — |
+| Compression | Scalar fused and staged; AVX2/BMI2 fused when safe and available | f32, f64 | Not applicable | Yes |
+| Decompression | Scalar fused and staged; AVX2/BMI2 fused when available | f32, f64 | Signed, unsigned | Yes |
+| Quantization | Scalar | f32, f64 | Not applicable | Whole span |
+| Dequantization | Scalar | f32, f64 | Signed i32, unsigned u32 | Whole span |
+| Packing | Scalar | Signed i32, raw u32 | Not applicable | One or multiple blocks |
+| Unpacking | Scalar | Raw u32 | Not applicable | One or multiple blocks |
 
-The benchmark matrix represents widths 1–32. The present production kernels support 1–24, so widths 25–32 are rejected by
-the descriptor before kernel selection. Supported compressed block sizes are 64, 128, 256, 512, and 1024 bytes. Some
-backend/width/block combinations can be narrower than those ranges. In particular, existing AVX2 compression has
-partial-store boundary cases that can write outside some compressed blocks; those combinations are filtered by
-per-width capability masks and guarded by framework tests. This goal does not change codec algorithms or the wire
-format.
+The scalar benchmark matrix covers widths 1–32, float32 and float64, signed and unsigned decode, and block sizes 64,
+128, 256, 512, and 1024 bytes. Quantize/dequantize operate on a fixed 64-byte value group, so their names omit block
+size. SIMD codec kernels remain limited to widths 1–24 and their registered layouts. Automatic dispatch selects the
+scalar backend for widths 25–32. Existing AVX2 compression has partial-store boundary cases that can write outside some
+compressed blocks; those configurations are filtered by the same per-width capability masks used by production
+dispatch.
+
+Fused compression/decompression keeps the existing benchmark names. Staged cases add `/pipeline:staged` to the name,
+for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:single/sequential/real_time`. Staged
+`api` cases call the validated typed pipeline; fused `api` cases go through `pernix::Dispatcher`. Use identical data,
+block size, sign mode, and workload size when comparing strategies. The `single` workload reports per-block latency; a
+multi-block workload includes contiguous batch processing.
 
 ### Adding a new implementation
 
-1. Implement the operation's C++20 contract or a thin adapter using the existing typed `Compressor`, `Decompressor`, or
-   `Dispatcher` path. Keep allocations, validation fixtures, and correctness checks outside the timed function.
+1. Implement the operation's C++20 span contract or a thin adapter using the existing typed `Quantizer`, `Dequantizer`,
+   `Packer`, `Unpacker`, `Compressor`, `Decompressor`, or `Dispatcher` path. Keep allocations, validation fixtures, and
+   correctness checks outside the timed function.
 2. Extend the existing central descriptor metadata with the operations, types, widths, block sizes, sign modes, batch
    support, thread-safety, and runtime CPU requirements that the implementation actually supports.
 3. Register its descriptor through the existing registry mechanism and provide selectors for callable kernels.
-4. Add an adapter in the relevant `benchmarks/operations/` operation runner only when the operation is independently
-   callable. Use the same `validation::Operation`, datasets, oracle, and workload calculation as the tests.
+4. Add an adapter in `benchmarks/operations/` using `stage_support.hpp` for shared stage selectors and execution. Use
+   the same `validation::Operation`, datasets, oracle, and workload calculation as the tests. Register staged codec
+   variants only for backends that expose independent stages.
 5. Add or extend a GoogleTest correctness case. The generic registry tests and benchmark registration then discover the
    implementation automatically; existing generic operation bodies do not need a backend-specific rewrite.
 
@@ -126,6 +132,7 @@ Each case has a stable name such as:
 ```text
 cpu/scalar/compress/kernel/f32/bits:12/block:64/size:67108864/sequential/real_time
 cpu/x86-avx2/decompress/api/f64/signed/bits:12/block:64/size:67108864/openmp/threads:8/real_time
+cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:single/sequential/real_time
 ```
 
 Google Benchmark appends `/real_time` to cases using wall-clock timing. The names omit dimensions that do not affect an
@@ -155,7 +162,8 @@ backend function pointer once and measures the native single-block function or n
 creates one parallel region per measured batch and uses static contiguous block ranges; it does not use Google
 Benchmark's own thread runner. Requested and observed OpenMP team sizes are counters.
 
-Nominal workload sizes are logical uncompressed payload sizes, rounded up to whole codec blocks. Every JSON result
+Nominal workload sizes are logical uncompressed payload sizes, rounded up to whole codec blocks. Quantize/dequantize use
+fixed 64-byte value groups for workload accounting and omit block latency and compression ratio. Every JSON result
 includes actual values, blocks, logical/input/output bytes, combined input/output buffer footprint, and the exact
 format-level compression ratio `logical_bytes / compressed_bytes`. Core counters include values/s, blocks/s, ns/value,
 ns/block, logical GiB/s, input GiB/s, and output GiB/s; GiB uses 2^30 bytes. These are payload accounting rates, not
@@ -229,10 +237,10 @@ GoogleTest consumes the same backend descriptors, capability checks, width list,
 and independent oracle as benchmark registration. Framework tests cover all widths represented by the contracts,
 invalid configurations, naming, overflow, deterministic generation, partitions, codec oracle equivalence, and (in
 OpenMP builds) parallel output equivalence for one-block and remainder batches. CI builds GCC/OpenMP, Clang/sequential,
-and fallback-only variants; it validates benchmark listing, JSON metadata/counters, and selected smoke cases without
-performance thresholds.
+and fallback-only variants; it validates all six operation listings, widths 1, 9, 24, 25, 31, and 32, JSON
+metadata/counters, and selected sequential/OpenMP smoke cases without performance thresholds.
 
-The benchmark framework does not add production stage kernels, production OpenMP codec entry points, CUDA support,
-cache eviction, NUMA first-touch control, hardware-counter integration, or CI speed thresholds. The initial benchmark
+The benchmark framework does not add production OpenMP codec entry points, CUDA support, cache eviction, NUMA first-touch
+control, hardware-counter integration, or CI speed thresholds. The initial benchmark
 VM is virtualized and is suitable for functional validation and preliminary comparisons only. Slurm execution on Otus
 or Noctua 2 and physical HPC baselines must be run separately.

@@ -6,9 +6,11 @@
 #include <cstdint>
 #include <span>
 
+#include <pernix/detail/integer_representation.hpp>
+
 namespace pernix::validation {
-using SignedQuantizedValue   = std::int32_t;
-using UnsignedQuantizedValue = std::uint32_t;
+using SignedQuantizedValue   = pernix::detail::SignedQuantizedValue;
+using UnsignedQuantizedValue = pernix::detail::UnsignedQuantizedValue;
 using RawPackedValue         = UnsignedQuantizedValue;
 
 template <typename IntegerT>

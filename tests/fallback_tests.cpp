@@ -940,7 +940,7 @@ TEST(ErrorCodeTest, UnsupportedBitWidthReturnsError) {
     auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, 0, BS, src, 1.0f, dst);
     EXPECT_EQ(st, PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH);
 
-    st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, 25, BS, src, 1.0f, dst);
+    st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, 33, BS, src, 1.0f, dst);
     EXPECT_EQ(st, PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH);
 }
 

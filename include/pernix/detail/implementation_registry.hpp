@@ -2,6 +2,7 @@
 #define PERNIX_DETAIL_IMPLEMENTATION_REGISTRY_HPP
 
 #include <pernix/detail/cpu_features.hpp>
+#include <pernix/detail/layout.hpp>
 #include <pernix/dispatch/select.h>
 
 #include <array>
@@ -59,6 +60,8 @@ struct CodecCapabilities {
 inline constexpr u16 kSupportedBlockSizeMask = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U) | (1U << 4U);
 inline constexpr u16 kCodecCapabilities      = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression |
                                           CapabilityBatch | CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
+inline constexpr u16 kScalarCodecCapabilities = kCodecCapabilities | CapabilityQuantization | CapabilityDequantization |
+                                                CapabilityPacking | CapabilityUnpacking;
 inline constexpr u16 kDecompressionCapabilities = CapabilityF32 | CapabilityF64 | CapabilityDecompression | CapabilityBatch |
                                                   CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
 
@@ -114,7 +117,8 @@ constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const
             compress_masks[bits] = supported_blocks;
         }
     }
-    return {1, 24, kSupportedBlockSizeMask, operations_and_types, compress_masks, decompress_masks};
+    const u8 maximum_width = backend == Backend::Fallback ? 32 : 24;
+    return {1, maximum_width, kSupportedBlockSizeMask, operations_and_types, compress_masks, decompress_masks};
 }
 
 struct BackendDescriptor {
@@ -141,7 +145,7 @@ struct BackendDescriptor {
     }
 
 inline constexpr BackendDescriptor kBackendDescriptors[] = {
-    PERNIX_BACKEND_DESCRIPTOR(Fallback, fallback, "scalar", 0U, kCodecCapabilities),
+    PERNIX_BACKEND_DESCRIPTOR(Fallback, fallback, "scalar", 0U, kScalarCodecCapabilities),
 #if defined(PERNIX_BUILD_FALLBACK_STDPAR)
     PERNIX_BACKEND_DESCRIPTOR(FallbackStdpar, fallback_stdpar, "stdpar", 0U, kCodecCapabilities),
 #endif
@@ -348,6 +352,47 @@ struct DecompressBlocksF64 {
 
 PERNIX_DISPATCH_LINKAGE pernix_status resolve_backend(const Backend requested, Backend* resolved) noexcept {
     return dispatch_registry::resolve(requested, resolved);
+}
+
+PERNIX_DISPATCH_LINKAGE pernix_status dispatch_registry::resolve_codec_backend(const Backend requested, const bool compression,
+                                                                                const u8 bit_width, const u32 block_size,
+                                                                                Backend* resolved) noexcept {
+    if (resolved == nullptr) {
+        return PERNIX_STATUS_INVALID_ARGUMENT;
+    }
+    if (!detail::is_valid_bit_width(bit_width)) {
+        return PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH;
+    }
+    if (!detail::is_valid_block_size(block_size)) {
+        return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
+    }
+
+    const CpuFeatures features = get_cached_cpu_features();
+    if (requested == Backend::Auto) {
+        constexpr Backend priority[] = {
+            Backend::X86Avx512Vbmi, Backend::X86Bmi2, Backend::X86Avx2, Backend::Arm64Sve, Backend::Arm64Neon, Backend::Fallback,
+        };
+        for (const Backend candidate : priority) {
+            const dispatch_registry::BackendDescriptor* descriptor = dispatch_registry::find_backend(candidate);
+            if (descriptor != nullptr && dispatch_registry::supports(*descriptor, features) &&
+                dispatch_registry::supports_operation_block_size(*descriptor, compression, bit_width, block_size)) {
+                *resolved = candidate;
+                return PERNIX_STATUS_OK;
+            }
+        }
+        return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+    }
+
+    if (!dispatch_registry::is_known_backend(requested)) {
+        return PERNIX_STATUS_UNSUPPORTED_BACKEND;
+    }
+    const dispatch_registry::BackendDescriptor* descriptor = dispatch_registry::find_backend(requested);
+    if (descriptor == nullptr || !dispatch_registry::supports(*descriptor, features) ||
+        !dispatch_registry::supports_operation_block_size(*descriptor, compression, bit_width, block_size)) {
+        return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+    }
+    *resolved = requested;
+    return PERNIX_STATUS_OK;
 }
 
 PERNIX_DISPATCH_LINKAGE Kernel<KernelBlockF32Func> select_compress_block_f32(const Backend backend, const u8 bit_width,

@@ -58,7 +58,8 @@ inline std::optional<Workload> make_workload(const Operation operation, const un
     workload.values_per_block = values_per_block;
     if (!checked_multiply(blocks, values_per_block, workload.values) ||
         !checked_multiply(workload.values, logical_bytes_per_value, workload.logical_bytes) ||
-        !checked_multiply(blocks, block_bytes, workload.compressed_bytes)) {
+        ((operation != Operation::Quantize && operation != Operation::Dequantize) &&
+         !checked_multiply(blocks, block_bytes, workload.compressed_bytes))) {
         return std::nullopt;
     }
 

@@ -5,7 +5,7 @@
 
 namespace pernix::detail {
 inline constexpr u8 min_bit_width     = 1;
-inline constexpr u8 max_bit_width     = 24;
+inline constexpr u8 max_bit_width     = 32;
 inline constexpr u32 fixed_block_size = 64;
 
 constexpr bool is_valid_bit_width(const u8 bit_width) noexcept {
@@ -22,7 +22,7 @@ constexpr u32 elements_per_block(const u8 bit_width, const u32 block_size = fixe
 
 template <unsigned Bits, usize BlockBytes = fixed_block_size>
 struct BlockLayout {
-    static_assert(Bits >= min_bit_width && Bits <= max_bit_width, "PERNIX supports bit widths 1 through 24");
+    static_assert(Bits >= min_bit_width && Bits <= max_bit_width, "PERNIX supports bit widths 1 through 32");
     static_assert(is_valid_block_size(static_cast<u32>(BlockBytes)), "unsupported PERNIX block size");
 
     static constexpr usize bytes   = BlockBytes;

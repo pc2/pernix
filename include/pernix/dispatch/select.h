@@ -38,6 +38,10 @@
 namespace pernix::internal {
 pernix_status resolve_backend(Backend requested, Backend* resolved) noexcept;
 
+namespace dispatch_registry {
+pernix_status resolve_codec_backend(Backend requested, bool compression, u8 bit_width, u32 block_size, Backend* resolved) noexcept;
+}
+
 Kernel<KernelBlockF32Func> select_compress_block_f32(Backend backend, u8 bit_width, u32 block_size);
 
 Kernel<KernelBlocksF32Func> select_compress_blocks_f32(Backend backend, u8 bit_width, u32 block_size);

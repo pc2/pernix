@@ -46,6 +46,14 @@ namespace pernix::internal {
             PERNIX_CASE_COMPRESS_BLOCK_32(22, BS);                     \
             PERNIX_CASE_COMPRESS_BLOCK_32(23, BS);                     \
             PERNIX_CASE_COMPRESS_BLOCK_32(24, BS);                     \
+            PERNIX_CASE_COMPRESS_BLOCK_32(25, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(26, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(27, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(28, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(29, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(30, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(31, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_32(32, BS); \
             default:                                                   \
                 return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr}; \
         }
@@ -77,6 +85,14 @@ namespace pernix::internal {
             PERNIX_CASE_COMPRESS_BLOCKS_32(22, BS);                    \
             PERNIX_CASE_COMPRESS_BLOCKS_32(23, BS);                    \
             PERNIX_CASE_COMPRESS_BLOCKS_32(24, BS);                    \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(25, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(26, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(27, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(28, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(29, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(30, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(31, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_32(32, BS); \
             default:                                                   \
                 return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr}; \
         }
@@ -108,6 +124,14 @@ namespace pernix::internal {
             PERNIX_CASE_COMPRESS_BLOCK_64(22, BS);                     \
             PERNIX_CASE_COMPRESS_BLOCK_64(23, BS);                     \
             PERNIX_CASE_COMPRESS_BLOCK_64(24, BS);                     \
+            PERNIX_CASE_COMPRESS_BLOCK_64(25, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(26, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(27, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(28, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(29, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(30, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(31, BS); \
+            PERNIX_CASE_COMPRESS_BLOCK_64(32, BS); \
             default:                                                   \
                 return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr}; \
         }
@@ -139,6 +163,14 @@ namespace pernix::internal {
             PERNIX_CASE_COMPRESS_BLOCKS_64(22, BS);                    \
             PERNIX_CASE_COMPRESS_BLOCKS_64(23, BS);                    \
             PERNIX_CASE_COMPRESS_BLOCKS_64(24, BS);                    \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(25, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(26, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(27, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(28, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(29, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(30, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(31, BS); \
+            PERNIX_CASE_COMPRESS_BLOCKS_64(32, BS); \
             default:                                                   \
                 return {PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH, nullptr}; \
         }

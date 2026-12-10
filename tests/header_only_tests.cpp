@@ -57,7 +57,7 @@ template <typename FloatT>
 void expect_stdpar_matches_scalar_for_all_bit_widths() {
     constexpr u32 blocks = 3;
 
-    for (u8 bit_width = pernix::min_bit_width(); bit_width <= pernix::max_bit_width(); ++bit_width) {
+    for (u8 bit_width = pernix::min_bit_width(); bit_width <= 24; ++bit_width) {
         const u32 elements_per_block = pernix::elements_per_block(bit_width);
         auto input                   = make_block_pattern<FloatT>(bit_width, blocks);
 
@@ -167,11 +167,11 @@ TEST(HeaderOnlyPernix, FallbackFloatRoundTrip) {
 
 TEST(HeaderOnlyPernix, PublicHelpersDescribeFixedBlockFormat) {
     EXPECT_EQ(pernix::min_bit_width(), 1);
-    EXPECT_EQ(pernix::max_bit_width(), 24);
+    EXPECT_EQ(pernix::max_bit_width(), 32);
     EXPECT_TRUE(pernix::is_valid_bit_width(1));
-    EXPECT_TRUE(pernix::is_valid_bit_width(24));
+    EXPECT_TRUE(pernix::is_valid_bit_width(32));
     EXPECT_FALSE(pernix::is_valid_bit_width(0));
-    EXPECT_FALSE(pernix::is_valid_bit_width(25));
+    EXPECT_FALSE(pernix::is_valid_bit_width(33));
     EXPECT_TRUE(pernix::is_valid_block_size(64));
     EXPECT_FALSE(pernix::is_valid_block_size(96));
     EXPECT_EQ(pernix::compressed_block_size(), 64);

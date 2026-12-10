@@ -6,6 +6,7 @@
 #include <pernix/decompressor.hpp>
 #include <pernix/detail/api.hpp>
 #include <pernix/detail/validation.hpp>
+#include <pernix/operations.hpp>
 #include <pernix/pipeline.hpp>
 
 #include <span>
@@ -66,7 +67,8 @@ public:
     Dispatcher& operator=(const Dispatcher&) = delete;
 
     Dispatcher(Dispatcher&& other) noexcept
-        : backend_(std::exchange(other.backend_, Backend::Auto)), configured_(std::exchange(other.configured_, false))
+        : backend_(std::exchange(other.backend_, Backend::Auto)), requested_(std::exchange(other.requested_, Backend::Auto)),
+          configured_(std::exchange(other.configured_, false))
 #if defined(PERNIX_USE_COMPILED_LIB)
           ,
           handle_(std::exchange(other.handle_, nullptr))
@@ -80,6 +82,7 @@ public:
         }
         release();
         backend_    = std::exchange(other.backend_, Backend::Auto);
+        requested_  = std::exchange(other.requested_, Backend::Auto);
         configured_ = std::exchange(other.configured_, false);
 #if defined(PERNIX_USE_COMPILED_LIB)
         handle_ = std::exchange(other.handle_, nullptr);
@@ -91,6 +94,7 @@ public:
 
     static Status create(const Backend requested, Dispatcher& output) noexcept {
         Dispatcher configured;
+        configured.requested_ = requested;
 #if defined(PERNIX_USE_COMPILED_LIB)
         Status status = pernix_dispatcher_create(static_cast<pernix_backend>(requested), &configured.handle_);
         if (status != PERNIX_STATUS_OK) {
@@ -133,13 +137,13 @@ public:
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_compress_block_f32(handle_, bit_width, block_size, input.data(), inverse_scale, output.data());
 #else
-            return detail::compress_block(backend_, bit_width, block_size, input.data(), inverse_scale, output.data());
+            return detail::compress_block(operation_backend(), bit_width, block_size, input.data(), inverse_scale, output.data());
 #endif
         } else {
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_compress_block_f64(handle_, bit_width, block_size, input.data(), inverse_scale, output.data());
 #else
-            return detail::compress_block(backend_, bit_width, block_size, input.data(), inverse_scale, output.data());
+            return detail::compress_block(operation_backend(), bit_width, block_size, input.data(), inverse_scale, output.data());
 #endif
         }
     }
@@ -158,13 +162,13 @@ public:
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_decompress_block_f32(handle_, bit_width, block_size, input.data(), scale, output.data(), sign_values);
 #else
-            return detail::decompress_block(backend_, bit_width, block_size, input.data(), scale, output.data(), sign_values);
+            return detail::decompress_block(operation_backend(), bit_width, block_size, input.data(), scale, output.data(), sign_values);
 #endif
         } else {
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_decompress_block_f64(handle_, bit_width, block_size, input.data(), scale, output.data(), sign_values);
 #else
-            return detail::decompress_block(backend_, bit_width, block_size, input.data(), scale, output.data(), sign_values);
+            return detail::decompress_block(operation_backend(), bit_width, block_size, input.data(), scale, output.data(), sign_values);
 #endif
         }
     }
@@ -184,13 +188,13 @@ public:
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_compress_blocks_f32(handle_, bit_width, block_size, input.data(), inverse_scale, output.data(), blocks);
 #else
-            return detail::compress_blocks(backend_, bit_width, block_size, input.data(), inverse_scale, output.data(), blocks);
+            return detail::compress_blocks(operation_backend(), bit_width, block_size, input.data(), inverse_scale, output.data(), blocks);
 #endif
         } else {
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_compress_blocks_f64(handle_, bit_width, block_size, input.data(), inverse_scale, output.data(), blocks);
 #else
-            return detail::compress_blocks(backend_, bit_width, block_size, input.data(), inverse_scale, output.data(), blocks);
+            return detail::compress_blocks(operation_backend(), bit_width, block_size, input.data(), inverse_scale, output.data(), blocks);
 #endif
         }
     }
@@ -210,13 +214,13 @@ public:
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_decompress_blocks_f32(handle_, bit_width, block_size, input.data(), scale, output.data(), blocks, sign_values);
 #else
-            return detail::decompress_blocks(backend_, bit_width, block_size, input.data(), scale, output.data(), blocks, sign_values);
+            return detail::decompress_blocks(operation_backend(), bit_width, block_size, input.data(), scale, output.data(), blocks, sign_values);
 #endif
         } else {
 #if defined(PERNIX_USE_COMPILED_LIB)
             return pernix_decompress_blocks_f64(handle_, bit_width, block_size, input.data(), scale, output.data(), blocks, sign_values);
 #else
-            return detail::decompress_blocks(backend_, bit_width, block_size, input.data(), scale, output.data(), blocks, sign_values);
+            return detail::decompress_blocks(operation_backend(), bit_width, block_size, input.data(), scale, output.data(), blocks, sign_values);
 #endif
         }
     }
@@ -250,6 +254,8 @@ public:
     }
 
 private:
+    Backend operation_backend() const noexcept { return requested_ == Backend::Auto ? Backend::Auto : backend_; }
+
     void release() noexcept {
 #if defined(PERNIX_USE_COMPILED_LIB)
         pernix_dispatcher_destroy(handle_);
@@ -258,6 +264,7 @@ private:
     }
 
     Backend backend_ = Backend::Auto;
+    Backend requested_ = Backend::Auto;
     bool configured_ = false;
 #if defined(PERNIX_USE_COMPILED_LIB)
     pernix_dispatcher* handle_ = nullptr;

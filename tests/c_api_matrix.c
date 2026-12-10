@@ -14,13 +14,13 @@ static int32_t value_for_index(const u8 bit_width, const u32 index) {
         return (index & 1U) == 0U ? 0 : 1;
     }
 
-    const int32_t minimum = -(INT32_C(1) << (bit_width - 1U));
-    const int32_t maximum = (INT32_C(1) << (bit_width - 1U)) - 1;
+    const int64_t minimum = -(INT64_C(1) << (bit_width - 1U));
+    const int64_t maximum = (INT64_C(1) << (bit_width - 1U)) - 1;
     switch (index % 5U) {
         case 0:
-            return minimum;
+            return (int32_t)minimum;
         case 1:
-            return maximum;
+            return (int32_t)maximum;
         case 2:
             return -1;
         case 3:
@@ -88,7 +88,7 @@ static int32_t value_for_index(const u8 bit_width, const u32 index) {
         }                                                                                                                                 \
         for (u32 index = 0; index < elements; ++index) {                                                                                  \
             const int32_t signed_code = value_for_index(bit_width, index);                                                                \
-            const u32 mask            = (1U << bit_width) - 1U;                                                                           \
+            const u32 mask            = bit_width == 32U ? UINT32_MAX : ((1U << bit_width) - 1U);                                       \
             const u32 unsigned_code   = (u32)signed_code & mask;                                                                          \
             if (restored[index] != (TYPE)signed_code || unsigned_restored[index] != (TYPE)unsigned_code) {                                \
                 fprintf(stderr, "decoded value mismatch for %s, bit_width=%u, block_size=%u, element=%u\n", #SUFFIX, (unsigned)bit_width, \

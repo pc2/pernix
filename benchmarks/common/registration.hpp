@@ -18,7 +18,12 @@
 #include <validation/registry.hpp>
 
 #include "../operations/compress.hpp"
+#include "../operations/dequantize.hpp"
 #include "../operations/decompress.hpp"
+#include "../operations/pack.hpp"
+#include "../operations/staged_pipeline.hpp"
+#include "../operations/quantize.hpp"
+#include "../operations/unpack.hpp"
 #include "benchmark_case.hpp"
 #include "config.hpp"
 #include "metadata.hpp"
@@ -71,15 +76,18 @@ inline void add_filtered(RegistryReport& report, const validation::BackendDescri
 }
 
 inline bool operation_has_adapter(const validation::BackendDescriptor& descriptor, const validation::Operation operation) {
-    return operation == validation::Operation::Compress || operation == validation::Operation::Decompress
-               ? validation::supports_operation(descriptor, operation)
-               : false;
+    return validation::supports_operation(descriptor, operation) &&
+           (operation == validation::Operation::Compress || operation == validation::Operation::Decompress ||
+            descriptor.backend == pernix::Backend::Fallback);
 }
 
 template <typename FloatT>
 bool selector_available(const BenchmarkCase& benchmark_case) {
     const auto& descriptor = *benchmark_case.backend;
     if (benchmark_case.operation == validation::Operation::Compress) {
+        if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) {
+            return false;
+        } else {
         if constexpr (std::is_same_v<FloatT, float>) {
             if (!descriptor.compress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes))
                 return false;
@@ -91,38 +99,163 @@ bool selector_available(const BenchmarkCase& benchmark_case) {
             return benchmark_case.size.single_block ||
                    static_cast<bool>(descriptor.compress_blocks_f64(benchmark_case.bit_width, benchmark_case.block_bytes));
         }
+        }
     }
-    const bool sign_values = benchmark_case.sign_mode == validation::SignMode::Signed;
-    if constexpr (std::is_same_v<FloatT, float>) {
-        if (!descriptor.decompress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values))
+    if (benchmark_case.operation == validation::Operation::Decompress) {
+        if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) {
             return false;
-        return benchmark_case.size.single_block ||
-               static_cast<bool>(descriptor.decompress_blocks_f32(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values));
-    } else {
-        if (!descriptor.decompress_block_f64(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values))
-            return false;
-        return benchmark_case.size.single_block ||
-               static_cast<bool>(descriptor.decompress_blocks_f64(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values));
+        } else {
+            const bool sign_values = benchmark_case.sign_mode == validation::SignMode::Signed;
+            if constexpr (std::is_same_v<FloatT, float>) {
+                if (!descriptor.decompress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values))
+                    return false;
+                return benchmark_case.size.single_block || static_cast<bool>(descriptor.decompress_blocks_f32(
+                                                              benchmark_case.bit_width, benchmark_case.block_bytes, sign_values));
+            } else {
+                if (!descriptor.decompress_block_f64(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values))
+                    return false;
+                return benchmark_case.size.single_block || static_cast<bool>(descriptor.decompress_blocks_f64(
+                                                              benchmark_case.bit_width, benchmark_case.block_bytes, sign_values));
+            }
+        }
     }
+    if (benchmark_case.operation == validation::Operation::Quantize) {
+        if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>) {
+            return stage_support::select_quantize<FloatT>(benchmark_case.bit_width) != nullptr;
+        }
+    }
+    if (benchmark_case.operation == validation::Operation::Dequantize) {
+        if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>) {
+            return stage_support::select_dequantize<FloatT>(benchmark_case.bit_width) != nullptr;
+        }
+    }
+    if (benchmark_case.operation == validation::Operation::Pack) {
+        if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
+                      std::is_same_v<FloatT, pernix::detail::RawPackedValue>) {
+            return stage_support::select_pack<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes) != nullptr;
+        }
+    }
+    if (benchmark_case.operation == validation::Operation::Unpack) {
+        return stage_support::select_unpack(benchmark_case.bit_width, benchmark_case.block_bytes) != nullptr;
+    }
+    return false;
 }
 
-template <typename FloatT>
+template <typename ValueT>
 void register_case(RegistryReport& report, const BenchmarkCase& benchmark_case) {
-    if (!case_workload<FloatT>(benchmark_case) || !selector_available<FloatT>(benchmark_case)) {
+    if (!case_workload<ValueT>(benchmark_case) || !selector_available<ValueT>(benchmark_case)) {
         add_filtered(report, *benchmark_case.backend, benchmark_case.operation,
                      validation::AvailabilityReason::OperationConfigurationUnsupported);
         return;
     }
     const auto name  = benchmark_name(benchmark_case);
     auto* registered = benchmark::RegisterBenchmark(name.c_str(), [benchmark_case](benchmark::State& state) {
-        if (benchmark_case.operation == validation::Operation::Compress) {
-            run_compress<FloatT>(state, benchmark_case);
+        if constexpr (std::is_same_v<ValueT, float> || std::is_same_v<ValueT, double>) {
+            switch (benchmark_case.operation) {
+                case validation::Operation::Compress:
+                    if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
+                        run_staged_compress<ValueT>(state, benchmark_case);
+                    } else {
+                        run_compress<ValueT>(state, benchmark_case);
+                    }
+                    break;
+                case validation::Operation::Decompress:
+                    if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
+                        run_staged_decompress<ValueT>(state, benchmark_case);
+                    } else {
+                        run_decompress<ValueT>(state, benchmark_case);
+                    }
+                    break;
+                case validation::Operation::Quantize:
+                    run_quantize<ValueT>(state, benchmark_case);
+                    break;
+                case validation::Operation::Dequantize:
+                    if (benchmark_case.sign_mode == validation::SignMode::Signed) {
+                        run_dequantize<ValueT, pernix::detail::SignedQuantizedValue>(state, benchmark_case);
+                    } else {
+                        run_dequantize<ValueT, pernix::detail::RawPackedValue>(state, benchmark_case);
+                    }
+                    break;
+                default:
+                    state.SkipWithError("floating-point benchmark selected for an integer operation");
+                    break;
+            }
         } else {
-            run_decompress<FloatT>(state, benchmark_case);
+            if (benchmark_case.operation == validation::Operation::Pack) {
+                run_pack<ValueT>(state, benchmark_case);
+            } else if (benchmark_case.operation == validation::Operation::Unpack) {
+                run_unpack(state, benchmark_case);
+            } else {
+                state.SkipWithError("integer benchmark selected for a floating-point operation");
+            }
         }
     });
     registered->UseRealTime()->Unit(benchmark::kNanosecond);
     ++report.registered;
+}
+
+template <typename ValueT>
+void register_codec_case(RegistryReport& report, BenchmarkCase benchmark_case) {
+    register_case<ValueT>(report, benchmark_case);
+    if (benchmark_case.backend != nullptr && benchmark_case.backend->backend == pernix::Backend::Fallback &&
+        (benchmark_case.operation == validation::Operation::Compress ||
+         benchmark_case.operation == validation::Operation::Decompress)) {
+        benchmark_case.pipeline_strategy = PipelineStrategy::Staged;
+        register_case<ValueT>(report, benchmark_case);
+    }
+}
+
+template <typename ValueT>
+void register_operation_config(RegistryReport& report, const Options& options,
+                               const validation::BackendDescriptor& descriptor, const validation::Operation operation,
+                               const validation::ValueType value_type, const validation::SignMode sign_mode,
+                               const std::uint8_t bit_width, const std::uint32_t block_bytes) {
+    const auto reason = validation::configuration_reason(descriptor, operation, bit_width, block_bytes, value_type, sign_mode);
+    if (reason != validation::AvailabilityReason::Available) {
+        add_filtered(report, descriptor, operation, reason);
+        return;
+    }
+
+    for (const auto size : options.sizes) {
+        const auto size_reason = validation::configuration_reason(descriptor, operation, bit_width, block_bytes, value_type, sign_mode,
+                                                                  !size.single_block);
+        if (size_reason != validation::AvailabilityReason::Available) {
+            add_filtered(report, descriptor, operation, size_reason);
+            continue;
+        }
+        const std::array modes{MeasurementMode::Kernel, MeasurementMode::Api};
+        const std::size_t mode_count = options.register_api_mode ? 2U : 1U;
+        for (std::size_t mode_index = 0; mode_index < mode_count; ++mode_index) {
+            const auto policy_count = options.register_openmp && !size.single_block ? 2U : 1U;
+            for (std::size_t policy_index = 0; policy_index < policy_count; ++policy_index) {
+                const auto policy = policy_index == 0 ? validation::ExecutionPolicy::Sequential : validation::ExecutionPolicy::OpenMp;
+                const auto thread_count = policy == validation::ExecutionPolicy::OpenMp ? options.openmp_thread_counts.size() : 1U;
+                for (std::size_t thread_index = 0; thread_index < thread_count; ++thread_index) {
+                    if (policy == validation::ExecutionPolicy::OpenMp &&
+                        validation::configuration_reason(descriptor, operation, bit_width, block_bytes, value_type, sign_mode, true,
+                                                         true) != validation::AvailabilityReason::Available) {
+                        add_filtered(report, descriptor, operation, validation::AvailabilityReason::ThreadSafetyUnsupported);
+                        continue;
+                    }
+                    BenchmarkCase benchmark_case{&descriptor,
+                                                 operation,
+                                                 value_type,
+                                                 sign_mode,
+                                                 policy,
+                                                 modes[mode_index],
+                                                 options.distribution,
+                                                 bit_width,
+                                                 block_bytes,
+                                                 size,
+                                                 options.seed,
+                                                 policy == validation::ExecutionPolicy::OpenMp
+                                                     ? options.openmp_thread_counts[thread_index]
+                                                     : 1U};
+                    register_case<ValueT>(report, benchmark_case);
+                }
+            }
+        }
+    }
 }
 
 inline RegistryReport register_benchmarks(const Options& options) {
@@ -199,9 +332,9 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                                 continue;
                                             }
                                             if (value_type == validation::ValueType::Float32) {
-                                                register_case<float>(report, benchmark_case);
+                                                register_codec_case<float>(report, benchmark_case);
                                             } else {
-                                                register_case<double>(report, benchmark_case);
+                                                register_codec_case<double>(report, benchmark_case);
                                             }
                                         }
                                     }
@@ -262,9 +395,9 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                                     continue;
                                                 }
                                                 if (value_type == validation::ValueType::Float32) {
-                                                    register_case<float>(report, benchmark_case);
+                                                    register_codec_case<float>(report, benchmark_case);
                                                 } else {
-                                                    register_case<double>(report, benchmark_case);
+                                                    register_codec_case<double>(report, benchmark_case);
                                                 }
                                             }
                                         }
@@ -272,6 +405,57 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                 }
                             }
                         }
+                    }
+                }
+            } else if (operation == validation::Operation::Quantize) {
+                for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                    const auto value_type = float_types[type_index];
+                    for (const auto bits : options.bit_widths) {
+                        if (value_type == validation::ValueType::Float32) {
+                            register_operation_config<float>(report, options, descriptor, operation, value_type,
+                                                             validation::SignMode::NotApplicable, bits, 64);
+                        } else {
+                            register_operation_config<double>(report, options, descriptor, operation, value_type,
+                                                              validation::SignMode::NotApplicable, bits, 64);
+                        }
+                    }
+                }
+            } else if (operation == validation::Operation::Dequantize) {
+                for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                    const auto value_type = float_types[type_index];
+                    for (const auto bits : options.bit_widths) {
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned}) {
+                            if (value_type == validation::ValueType::Float32) {
+                                register_operation_config<float>(report, options, descriptor, operation, value_type, sign_mode, bits, 64);
+                            } else {
+                                register_operation_config<double>(report, options, descriptor, operation, value_type, sign_mode, bits, 64);
+                            }
+                        }
+                    }
+                }
+            } else if (operation == validation::Operation::Pack) {
+                for (const auto [value_type, value_tag] :
+                     {std::pair{validation::ValueType::Signed32, 0}, std::pair{validation::ValueType::Raw32, 1}}) {
+                    for (const auto bits : options.bit_widths) {
+                        for (const auto block_bytes : options.block_sizes) {
+                            if (value_tag == 0) {
+                                register_operation_config<pernix::detail::SignedQuantizedValue>(
+                                    report, options, descriptor, operation, value_type, validation::SignMode::NotApplicable, bits,
+                                    block_bytes);
+                            } else {
+                                register_operation_config<pernix::detail::RawPackedValue>(
+                                    report, options, descriptor, operation, value_type, validation::SignMode::NotApplicable, bits,
+                                    block_bytes);
+                            }
+                        }
+                    }
+                }
+            } else if (operation == validation::Operation::Unpack) {
+                for (const auto bits : options.bit_widths) {
+                    for (const auto block_bytes : options.block_sizes) {
+                        register_operation_config<pernix::detail::RawPackedValue>(
+                            report, options, descriptor, operation, validation::ValueType::Raw32,
+                            validation::SignMode::NotApplicable, bits, block_bytes);
                     }
                 }
             }

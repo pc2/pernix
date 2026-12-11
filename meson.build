@@ -24,17 +24,17 @@ elif fortran_option.auto()
   fortran_enabled = add_languages('fortran', native: false, required: false)
 endif
 
-subdir('src')
-
 openmp_enabled = false
 openmp_dependencies = []
-if not get_option('benchmarks').disabled() and not get_option('openmp').disabled()
+if not get_option('openmp').disabled()
   openmp_dep = dependency('openmp', language: 'cpp', required: get_option('openmp'))
   if openmp_dep.found()
     openmp_enabled = true
     openmp_dependencies += [openmp_dep]
   endif
 endif
+
+subdir('src')
 
 subdir('validation')
 
@@ -65,7 +65,7 @@ summary({
   'Runtime backend support': 'checked against CPU, OS state, and codec capabilities',
   'Tests': not get_option('tests').disabled(),
   'Benchmarks': not get_option('benchmarks').disabled(),
-  'OpenMP benchmark execution': openmp_enabled,
+  'OpenMP production execution': openmp_enabled,
   'Examples': get_option('examples'),
   'Fortran': fortran_enabled,
   'LTO': get_option('b_lto'),

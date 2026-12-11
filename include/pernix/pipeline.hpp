@@ -12,6 +12,7 @@
 
 namespace pernix {
 struct ScalarQuantizationPolicy {
+    static constexpr bool thread_safe = true;
     template <unsigned Bits, usize BlockBytes, typename BackendTag, typename FloatT>
     static pernix_status run(const std::span<const FloatT> input, const FloatT inverse_scale,
                              const std::span<detail::SignedQuantizedValue> output) {
@@ -21,6 +22,7 @@ struct ScalarQuantizationPolicy {
 };
 
 struct ScalarPackingPolicy {
+    static constexpr bool thread_safe = true;
     template <unsigned Bits, usize BlockBytes, typename BackendTag>
     static pernix_status run(const std::span<const detail::SignedQuantizedValue> input, const std::span<u8> output) {
         return Packer<BackendTag, Bits, BlockBytes, detail::SignedQuantizedValue>::pack(input, output);
@@ -29,6 +31,7 @@ struct ScalarPackingPolicy {
 };
 
 struct ScalarUnpackingPolicy {
+    static constexpr bool thread_safe = true;
     template <unsigned Bits, usize BlockBytes, typename BackendTag>
     static pernix_status run(const std::span<const u8> input, const std::span<detail::RawPackedValue> output) {
         return Unpacker<BackendTag, Bits, BlockBytes>::unpack(input, output);
@@ -37,6 +40,7 @@ struct ScalarUnpackingPolicy {
 };
 
 struct ScalarDequantizationPolicy {
+    static constexpr bool thread_safe = true;
     template <unsigned Bits, usize BlockBytes, typename BackendTag, typename FloatT>
     static pernix_status run(const std::span<const detail::RawPackedValue> input, const FloatT scale,
                              const std::span<FloatT> output, const bool sign_values) {
@@ -60,6 +64,12 @@ struct ScalarDequantizationPolicy {
 };
 
 namespace detail {
+template <typename Stage>
+consteval bool stage_parallel_safe() {
+    if constexpr (requires { Stage::thread_safe; }) return Stage::thread_safe;
+    return false;
+}
+
 template <typename Policy>
 struct unchecked_policy_runner {
     static constexpr bool available = false;
@@ -153,6 +163,12 @@ public:
         return compress_blocks(input, inverse_scale, output, 1);
     }
 
+    template <execution::PolicyType Policy>
+    static pernix_status compress(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output,
+                                  const Policy policy, execution::Report* report = nullptr) {
+        return compress_blocks(input, inverse_scale, output, 1, policy, report);
+    }
+
     static pernix_status compress_blocks(const std::span<const FloatT> input, const FloatT inverse_scale,
                                          const std::span<u8> output, const u32 blocks) {
         const auto status = detail::validate_compress_spans(static_cast<u8>(Bits), static_cast<u32>(BlockBytes), input, output, blocks);
@@ -177,6 +193,28 @@ public:
         }
         return PERNIX_STATUS_OK;
     }
+
+    template <execution::PolicyType Policy>
+    static pernix_status compress_blocks(const std::span<const FloatT> input, const FloatT inverse_scale,
+                                         const std::span<u8> output, const u32 blocks, const Policy policy,
+                                         execution::Report* report = nullptr) {
+        const auto status = detail::validate_compress_spans(static_cast<u8>(Bits), static_cast<u32>(BlockBytes), input, output, blocks);
+        if (status != PERNIX_STATUS_OK) return status;
+        const usize values = static_cast<usize>(blocks) * Layout::values;
+        const usize bytes = static_cast<usize>(blocks) * Layout::bytes;
+        if (!detail::is_valid_scale(inverse_scale) || detail::spans_overlap(input.first(values), output.first(bytes)))
+            return PERNIX_STATUS_INVALID_ARGUMENT;
+        if constexpr (execution::is_openmp_policy_v<Policy>) {
+            if constexpr (!detail::stage_parallel_safe<QuantizePolicy>() || !detail::stage_parallel_safe<PackPolicy>())
+                return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+            if (!detail::backend_parallel_safe<QuantBackendTag>() || !detail::backend_parallel_safe<PackBackendTag>())
+                return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+        }
+        return execution::execute_ranges(policy, blocks, Layout::values * sizeof(FloatT), [&](const execution::Range range) {
+            return compress_blocks(input.subspan(range.first * Layout::values, range.count * Layout::values), inverse_scale,
+                                   output.subspan(range.first * Layout::bytes, range.count * Layout::bytes), static_cast<u32>(range.count));
+        }, report);
+    }
 };
 
 template <typename UnpackBackendTag, typename DequantBackendTag, typename UnpackPolicy, typename DequantizePolicy, unsigned Bits,
@@ -198,6 +236,12 @@ public:
     static pernix_status decompress(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                                     const bool sign_values = true) {
         return decompress_blocks(input, scale, output, 1, sign_values);
+    }
+
+    template <execution::PolicyType Policy>
+    static pernix_status decompress(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
+                                    const bool sign_values, const Policy policy, execution::Report* report = nullptr) {
+        return decompress_blocks(input, scale, output, 1, sign_values, policy, report);
     }
 
     static pernix_status decompress_blocks(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
@@ -223,6 +267,29 @@ public:
             }
         }
         return PERNIX_STATUS_OK;
+    }
+
+    template <execution::PolicyType Policy>
+    static pernix_status decompress_blocks(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
+                                            const u32 blocks, const bool sign_values, const Policy policy,
+                                            execution::Report* report = nullptr) {
+        const auto status = detail::validate_decompress_spans(static_cast<u8>(Bits), static_cast<u32>(BlockBytes), input, output, blocks);
+        if (status != PERNIX_STATUS_OK) return status;
+        const usize values = static_cast<usize>(blocks) * Layout::values;
+        const usize bytes = static_cast<usize>(blocks) * Layout::bytes;
+        if (!detail::is_valid_scale(scale) || detail::spans_overlap(input.first(bytes), output.first(values)))
+            return PERNIX_STATUS_INVALID_ARGUMENT;
+        if constexpr (execution::is_openmp_policy_v<Policy>) {
+            if constexpr (!detail::stage_parallel_safe<UnpackPolicy>() || !detail::stage_parallel_safe<DequantizePolicy>())
+                return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+            if (!detail::backend_parallel_safe<UnpackBackendTag>() || !detail::backend_parallel_safe<DequantBackendTag>())
+                return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+        }
+        return execution::execute_ranges(policy, blocks, Layout::values * sizeof(FloatT), [&](const execution::Range range) {
+            return decompress_blocks(input.subspan(range.first * Layout::bytes, range.count * Layout::bytes), scale,
+                                     output.subspan(range.first * Layout::values, range.count * Layout::values),
+                                     static_cast<u32>(range.count), sign_values);
+        }, report);
     }
 };
 

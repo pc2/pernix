@@ -1,6 +1,6 @@
 option('tests', type: 'feature', value: 'enabled', description: 'Build GoogleTest unit and API tests')
 option('benchmarks', type: 'feature', value: 'disabled', description: 'Build the PERNIX benchmark framework')
-option('openmp', type: 'feature', value: 'auto', description: 'Enable OpenMP benchmark execution')
+option('openmp', type: 'feature', value: 'auto', description: 'Enable OpenMP execution policies')
 option('examples', type: 'boolean', value: false, description: 'Build C, C++, and optional Fortran examples')
 option('install', type: 'boolean', value: true, description: 'Install libraries, public headers, and package metadata')
 option('test_block_size', type: 'combo', choices: ['64', '128', '256', '512', '1024'], value: '64', description: 'Block size used by the GoogleTest matrix')

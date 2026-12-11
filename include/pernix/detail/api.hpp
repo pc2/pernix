@@ -6,6 +6,7 @@
 #include <pernix/detail/layout.hpp>
 #include <pernix/detail/validation.hpp>
 #include <pernix/dispatch/select.h>
+#include <pernix/execution.hpp>
 
 #include <cmath>
 #include <limits>
@@ -228,6 +229,63 @@ inline pernix_status decompress_blocks(const Backend backend, const u8 bit_width
     }
 
     return static_cast<pernix_status>(kernel.func(input, scale, output, blocks));
+}
+
+template <typename FloatT, pernix::execution::PolicyType Policy>
+inline pernix_status execute_compress_blocks(const Backend backend, const u8 bit_width, const u32 block_size,
+                                              const std::span<const FloatT> input, const FloatT scale, const std::span<u8> output,
+                                              const u32 blocks, const Policy policy, pernix::execution::Report* report = nullptr) {
+    const auto status = validate_compress_spans(bit_width, block_size, input, output, blocks);
+    if (status != PERNIX_STATUS_OK) return status;
+    const usize per_block = elements_per_block(bit_width, block_size);
+    const usize values = per_block * blocks;
+    const usize bytes = static_cast<usize>(block_size) * blocks;
+    if (!is_valid_scale(scale) || spans_overlap(input.first(values), output.first(bytes))) return PERNIX_STATUS_INVALID_ARGUMENT;
+    Backend selected = Backend::Auto;
+    const auto backend_status = internal::dispatch_registry::resolve_codec_backend(backend, true, bit_width, block_size, &selected);
+    if (backend_status != PERNIX_STATUS_OK) return backend_status;
+    if constexpr (pernix::execution::is_openmp_policy_v<Policy>) {
+        if (!internal::dispatch_registry::thread_safe(selected))
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+    }
+    const auto kernel = [&] {
+        if constexpr (std::is_same_v<FloatT, f32>) return internal::select_compress_blocks_f32(selected, bit_width, block_size);
+        else return internal::select_compress_blocks_f64(selected, bit_width, block_size);
+    }();
+    if (!kernel) return kernel.status;
+    return pernix::execution::execute_ranges(policy, blocks, per_block * sizeof(FloatT), [&](const pernix::execution::Range range) {
+        return static_cast<pernix_status>(kernel.func(input.data() + range.first * per_block, scale,
+                                                       output.data() + range.first * block_size, static_cast<u32>(range.count)));
+    }, report);
+}
+
+template <typename FloatT, pernix::execution::PolicyType Policy>
+inline pernix_status execute_decompress_blocks(const Backend backend, const u8 bit_width, const u32 block_size,
+                                                const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
+                                                const u32 blocks, const bool sign_values, const Policy policy,
+                                                pernix::execution::Report* report = nullptr) {
+    const auto status = validate_decompress_spans(bit_width, block_size, input, output, blocks);
+    if (status != PERNIX_STATUS_OK) return status;
+    const usize per_block = elements_per_block(bit_width, block_size);
+    const usize values = per_block * blocks;
+    const usize bytes = static_cast<usize>(block_size) * blocks;
+    if (!is_valid_scale(scale) || spans_overlap(input.first(bytes), output.first(values))) return PERNIX_STATUS_INVALID_ARGUMENT;
+    Backend selected = Backend::Auto;
+    const auto backend_status = internal::dispatch_registry::resolve_codec_backend(backend, false, bit_width, block_size, &selected);
+    if (backend_status != PERNIX_STATUS_OK) return backend_status;
+    if constexpr (pernix::execution::is_openmp_policy_v<Policy>) {
+        if (!internal::dispatch_registry::thread_safe(selected))
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+    }
+    const auto kernel = [&] {
+        if constexpr (std::is_same_v<FloatT, f32>) return internal::select_decompress_blocks_f32(selected, bit_width, block_size, sign_values);
+        else return internal::select_decompress_blocks_f64(selected, bit_width, block_size, sign_values);
+    }();
+    if (!kernel) return kernel.status;
+    return pernix::execution::execute_ranges(policy, blocks, per_block * sizeof(FloatT), [&](const pernix::execution::Range range) {
+        return static_cast<pernix_status>(kernel.func(input.data() + range.first * block_size, scale,
+                                                       output.data() + range.first * per_block, static_cast<u32>(range.count)));
+    }, report);
 }
 }  // namespace pernix::detail
 

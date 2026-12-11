@@ -19,9 +19,20 @@ namespace backend {
 struct Scalar {};
 }  // namespace backend
 
+namespace internal::dispatch_registry {
+bool thread_safe(Backend backend) noexcept;
+}
+
 namespace detail {
 template <typename BackendTag>
 struct backend_implementation;
+
+template <typename BackendTag>
+bool backend_parallel_safe() {
+    if constexpr (requires { backend_implementation<BackendTag>::backend_id; })
+        return internal::dispatch_registry::thread_safe(backend_implementation<BackendTag>::backend_id);
+    return false;
+}
 }  // namespace detail
 }  // namespace pernix
 

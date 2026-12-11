@@ -34,6 +34,40 @@ typedef enum pernix_backend {  // NOLINT(cppcoreguidelines-use-enum-class, moder
 
 typedef struct pernix_dispatcher pernix_dispatcher;
 
+typedef enum pernix_execution_policy {
+    PERNIX_EXECUTION_SEQUENTIAL = 0,
+    PERNIX_EXECUTION_OPENMP = 1,
+} pernix_execution_policy;
+
+enum { PERNIX_EXECUTION_FORCE_PARALLEL = 1U };
+typedef enum pernix_execution_fallback_reason {
+    PERNIX_EXECUTION_FALLBACK_NONE = 0,
+    PERNIX_EXECUTION_FALLBACK_EMPTY = 1,
+    PERNIX_EXECUTION_FALLBACK_THRESHOLD = 2,
+    PERNIX_EXECUTION_FALLBACK_NESTED = 3,
+} pernix_execution_fallback_reason;
+typedef struct pernix_execution_options {
+    /* Set struct_size to sizeof(pernix_execution_options). */
+    u32 struct_size;
+    pernix_execution_policy policy;
+    /* Zero uses the runtime default; positive values are bounded by available resources. */
+    u32 threads;
+    u32 flags;
+    /* Logical work threshold per worker; zero disables fallback by size. */
+    size_t min_bytes_per_thread;
+} pernix_execution_options;
+
+typedef struct pernix_execution_report {
+    /* Set struct_size to sizeof(pernix_execution_report). */
+    u32 struct_size;
+    u32 effective_policy;
+    u32 fallback_reason;
+    u32 requested_threads;
+    u32 actual_threads;
+} pernix_execution_report;
+
+PERNIX_API bool pernix_openmp_available(void);
+
 /* Resolve the requested backend once. Destroy a successful handle when it is no longer needed. */
 PERNIX_API pernix_status pernix_dispatcher_create(pernix_backend backend, pernix_dispatcher** dispatcher);
 
@@ -97,6 +131,15 @@ PERNIX_API pernix_status pernix_decompress_block_f64(const pernix_dispatcher* di
 
 PERNIX_API pernix_status pernix_decompress_blocks_f64(const pernix_dispatcher* dispatcher, u8 bit_width, u32 block_size, const void* input,
                                                       double scale, void* output, u32 blocks, bool sign_values);
+
+PERNIX_API pernix_status pernix_compress_blocks_f32_ex(const pernix_dispatcher*, u8, u32, const void*, float, void*, u32,
+                                                        const pernix_execution_options*, pernix_execution_report*);
+PERNIX_API pernix_status pernix_compress_blocks_f64_ex(const pernix_dispatcher*, u8, u32, const void*, double, void*, u32,
+                                                        const pernix_execution_options*, pernix_execution_report*);
+PERNIX_API pernix_status pernix_decompress_blocks_f32_ex(const pernix_dispatcher*, u8, u32, const void*, float, void*, u32, bool,
+                                                          const pernix_execution_options*, pernix_execution_report*);
+PERNIX_API pernix_status pernix_decompress_blocks_f64_ex(const pernix_dispatcher*, u8, u32, const void*, double, void*, u32, bool,
+                                                          const pernix_execution_options*, pernix_execution_report*);
 
 #ifdef __cplusplus
 }

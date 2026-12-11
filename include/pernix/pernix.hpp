@@ -225,6 +225,24 @@ public:
         }
     }
 
+    template <typename FloatT, execution::PolicyType Policy>
+        requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
+    Status compress_blocks(const u8 bit_width, const u32 block_size, const std::span<const FloatT> input, const FloatT inverse_scale,
+                           const std::span<u8> output, const u32 blocks, const Policy policy, execution::Report* report = nullptr) const {
+        if (!configured_) return PERNIX_STATUS_INVALID_ARGUMENT;
+        return detail::execute_compress_blocks(operation_backend(), bit_width, block_size, input, inverse_scale, output, blocks, policy, report);
+    }
+
+    template <typename FloatT, execution::PolicyType Policy>
+        requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
+    Status decompress_blocks(const u8 bit_width, const u32 block_size, const std::span<const u8> input, const FloatT scale,
+                             const std::span<FloatT> output, const u32 blocks, const bool sign_values, const Policy policy,
+                             execution::Report* report = nullptr) const {
+        if (!configured_) return PERNIX_STATUS_INVALID_ARGUMENT;
+        return detail::execute_decompress_blocks(operation_backend(), bit_width, block_size, input, scale, output, blocks, sign_values,
+                                                 policy, report);
+    }
+
     template <typename FloatT>
         requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
     Status compress_block(const u8 bit_width, const std::span<const FloatT> input, const FloatT inverse_scale,

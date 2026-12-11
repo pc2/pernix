@@ -354,6 +354,11 @@ PERNIX_DISPATCH_LINKAGE pernix_status resolve_backend(const Backend requested, B
     return dispatch_registry::resolve(requested, resolved);
 }
 
+PERNIX_DISPATCH_LINKAGE bool dispatch_registry::thread_safe(const Backend backend) noexcept {
+    const auto* descriptor = dispatch_registry::find_backend(backend);
+    return descriptor && (descriptor->capabilities.operations_and_types & dispatch_registry::CapabilityThreadSafe) != 0;
+}
+
 PERNIX_DISPATCH_LINKAGE pernix_status dispatch_registry::resolve_codec_backend(const Backend requested, const bool compression,
                                                                                 const u8 bit_width, const u32 block_size,
                                                                                 Backend* resolved) noexcept {

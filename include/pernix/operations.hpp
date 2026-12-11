@@ -2,6 +2,7 @@
 #define PERNIX_OPERATIONS_HPP
 
 #include <pernix/backend/scalar.hpp>
+#include <pernix/backend/bmi2.hpp>
 #include <pernix/execution.hpp>
 
 #include <span>
@@ -101,6 +102,7 @@ public:
                                                         blocks, values, bytes) ||
             input.size() < values || output.size() < bytes || detail::spans_overlap(input.first(values), output.first(bytes)))
             return PERNIX_STATUS_INVALID_ARGUMENT;
+        if (!detail::backend_available<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         if constexpr (execution::is_openmp_policy_v<Policy>)
             if (!detail::backend_parallel_safe<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         return execution::execute_ranges(policy, blocks, layout_type::values * sizeof(IntegerT), [&](const execution::Range range) {
@@ -143,6 +145,7 @@ public:
                                                         blocks, values, bytes) ||
             input.size() < bytes || output.size() < values || detail::spans_overlap(input.first(bytes), output.first(values)))
             return PERNIX_STATUS_INVALID_ARGUMENT;
+        if (!detail::backend_available<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         if constexpr (execution::is_openmp_policy_v<Policy>)
             if (!detail::backend_parallel_safe<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         return execution::execute_ranges(policy, blocks, layout_type::values * sizeof(detail::RawPackedValue), [&](const execution::Range range) {

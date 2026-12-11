@@ -39,6 +39,11 @@ inline std::span<const pernix::internal::dispatch_registry::BackendDescriptor> r
     return {kBackendDescriptors, std::size(kBackendDescriptors)};
 }
 
+inline std::span<const pernix::internal::dispatch_registry::StageBackendDescriptor> registered_stage_backends() noexcept {
+    using namespace pernix::internal::dispatch_registry;
+    return {kStageBackendDescriptors, std::size(kStageBackendDescriptors)};
+}
+
 inline const pernix::internal::dispatch_registry::BackendDescriptor* find_backend(const pernix::Backend backend) noexcept {
     for (const auto& descriptor : registered_backends()) {
         if (descriptor.backend == backend) {

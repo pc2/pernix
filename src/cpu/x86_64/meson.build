@@ -38,12 +38,37 @@ if avx2_enabled
 endif
 
 bmi2_option = get_option('x86_bmi2')
+bmi2_stage_flag = cpp_compiler.get_id() == 'msvc' ? [] : ['-mbmi2']
+bmi2_stage_supported = false
+if cpp_compiler.get_id() == 'msvc'
+  bmi2_stage_supported = cpp_compiler.has_header_symbol('immintrin.h', '_pext_u64')
+else
+  bmi2_stage_supported = cpp_compiler.has_multi_arguments(bmi2_stage_flag)
+endif
+if bmi2_option.enabled() and not bmi2_stage_supported
+  error('x86_bmi2=enabled but the C++ compiler does not support BMI2 intrinsics independently of AVX2')
+endif
+bmi2_stage_enabled = not bmi2_option.disabled() and bmi2_stage_supported
+if bmi2_stage_enabled
+  bmi2_stage_target = static_library(
+    '_pernix_x86_bmi2_stages',
+    files('bmi2/stage.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_X86_BMI2_STAGES=1'] + bmi2_stage_flag,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [bmi2_stage_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_BMI2_STAGES=1']
+  compiled_backends += ['x86-bmi2-stage']
+endif
+
 bmi2_flags = cpp_compiler.get_id() == 'msvc' ? ['/arch:AVX2'] : ['-mavx2', '-mbmi2']
 bmi2_supported = cpp_compiler.has_multi_arguments(bmi2_flags)
-if bmi2_option.enabled() and not bmi2_supported
+if bmi2_option.enabled() and avx2_enabled and not bmi2_supported
   error('x86_bmi2=enabled but the C++ compiler does not support the required AVX2 and BMI2 flags')
 endif
-bmi2_enabled = not bmi2_option.disabled() and bmi2_supported
+bmi2_enabled = avx2_enabled and not bmi2_option.disabled() and bmi2_supported
 if bmi2_enabled
   bmi2_target = static_library(
     '_pernix_x86_bmi2',

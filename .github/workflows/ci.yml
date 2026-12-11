@@ -109,6 +109,32 @@ jobs:
       - name: Test
         run: meson test -C build-arm64 --print-errorlogs
 
+  x86_64-bmi2-stages:
+    name: x86-64 BMI2 stages without AVX2
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
+
+      - name: Configure BMI2 stages only
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-bmi2-stages --buildtype=release -Dtests=enabled -Dopenmp=enabled
+          -Dx86_avx2=disabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=disabled -Darm64=disabled
+
+      - name: Build BMI2 stages
+        run: meson compile -C build-bmi2-stages
+
+      - name: Test BMI2 stages
+        run: meson test -C build-bmi2-stages --print-errorlogs
+
   fallback-only:
     name: fallback-only release
     runs-on: ubuntu-latest
@@ -163,7 +189,9 @@ jobs:
         env:
           CC: ccache gcc
           CXX: ccache g++
-        run: meson setup build-sanitizers --buildtype=debug -Db_sanitize=address,undefined -Dtests=enabled -Dx86_64=disabled -Darm64=disabled
+        run: >-
+          meson setup build-sanitizers --buildtype=debug -Db_sanitize=address,undefined -Dtests=enabled
+          -Dx86_avx2=disabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=disabled -Darm64=disabled
 
       - name: Build sanitizers
         run: meson compile -C build-sanitizers

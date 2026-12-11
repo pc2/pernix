@@ -10,7 +10,10 @@ The framework benchmarks all six scalar operations: `compress`, `decompress`, `q
 `unpack`. Compression/decompression have fused and staged scalar cases. Isolated scalar stage cases call the same typed
 interfaces exposed to C++ users; kernel cases call unchecked stage kernels after setup and correctness preflight.
 
-The development-time registry reads `pernix::internal::dispatch_registry::kBackendDescriptors`. Its metadata includes
+The development-time registry reads both `kBackendDescriptors` for fused codecs and `kStageBackendDescriptors` for
+independent stages. Stage metadata includes compiled state, CPU requirements, operations, value representations, widths,
+block sizes, batch support, and thread safety. The BMI2 stage descriptor requires BMI2 only; the existing fused BMI2
+codec descriptor still requires AVX2 and BMI2. The fused registry metadata includes
 compiled implementations, CPU feature requirements, operation and type capabilities, widths, block sizes, signed and
 unsigned decompression support, native batches, and thread safety. Registration checks runtime CPU/OS state before
 calling a kernel selector. Unsupported combinations are filtered with a reason; the registry summary and diagnostics
@@ -25,8 +28,9 @@ Current callable operations are:
 | Decompression | Scalar fused and staged; AVX2/BMI2 fused when available | f32, f64 | Signed, unsigned | Yes |
 | Quantization | Scalar | f32, f64 | Not applicable | Whole span |
 | Dequantization | Scalar | f32, f64 | Signed i32, unsigned u32 | Whole span |
-| Packing | Scalar | Signed i32, raw u32 | Not applicable | One or multiple blocks |
-| Unpacking | Scalar | Raw u32 | Not applicable | One or multiple blocks |
+| Packing | Scalar and independent BMI2 stage | Signed i32, raw u32 | Not applicable | One or multiple blocks |
+| Unpacking | Scalar and independent BMI2 stage | Raw u32 | Not applicable | One or multiple blocks |
+| Mixed staged codec | Scalar quantize/dequantize with BMI2 pack/unpack | f32, f64 | Signed, unsigned decode | Yes |
 
 The scalar benchmark matrix covers widths 1–32, float32 and float64, signed and unsigned decode, and block sizes 64,
 128, 256, 512, and 1024 bytes. Quantize/dequantize operate on a fixed 64-byte value group, so their names omit block
@@ -40,6 +44,10 @@ for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/siz
 `api` cases call the validated typed pipeline; fused `api` cases go through `pernix::Dispatcher`. Use identical data,
 block size, sign mode, and workload size when comparing strategies. The `single` workload reports per-block latency; a
 multi-block workload includes contiguous batch processing.
+
+Independent stage names use `cpu/x86-bmi2/pack/...` and `cpu/x86-bmi2/unpack/...`. Mixed staged codec names use
+`cpu/scalar+x86-bmi2/.../pipeline:staged/...`. Both forms share the existing workload sizes, oracle preflight, API/kernel
+modes, and sequential/OpenMP policies.
 
 ### Adding a new implementation
 
@@ -71,6 +79,10 @@ meson compile -C build-bench
 # OpenMP production and benchmark build
 meson setup build-bench-openmp --buildtype=release -Dbenchmarks=enabled -Dopenmp=enabled
 meson compile -C build-bench-openmp
+
+# Independent BMI2 packing stages without AVX2 codec kernels
+meson setup build-bmi2-stages --buildtype=release -Dbenchmarks=enabled -Dx86_avx2=disabled -Dx86_bmi2=enabled
+meson compile -C build-bmi2-stages
 
 # Profiling-friendly build
 meson setup build-profile --buildtype=debugoptimized -Dbenchmarks=enabled -Dprofiling=true
@@ -156,6 +168,19 @@ build-bench-openmp/benchmarks/pernix-bench --pernix-suite=scaling --pernix-threa
   --benchmark_filter='.*openmp.*' --benchmark_min_time=1s
 ```
 
+Independent BMI2 stage and mixed-pipeline filters use the registered stage names:
+
+```bash
+build-bench/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-bmi2/pack/kernel/i32/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-bench/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-bmi2/unpack/kernel/u32/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-bench/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/scalar\+x86-bmi2/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
+```
+
 ## Workloads, timing, and metrics
 
 Datasets use a fixed SplitMix64 generator rather than standard-library random distributions, so a seed is reproducible
@@ -205,6 +230,12 @@ perf stat -e cycles,instructions,branches,branch-misses,cache-references,cache-m
   build-profile/benchmarks/pernix-bench \
   --pernix-suite=standard \
   --benchmark_filter='^cpu/scalar/compress/kernel/f32/bits:12/block:64/size:262144/sequential/real_time$' \
+  --benchmark_min_time=3s
+
+perf stat -e cycles,instructions,branches,branch-misses \
+  build-profile/benchmarks/pernix-bench \
+  --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-bmi2/pack/kernel/i32/bits:12/block:64/size:262144/sequential/real_time$' \
   --benchmark_min_time=3s
 
 perf record -g --call-graph dwarf -- \

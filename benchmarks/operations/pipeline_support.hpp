@@ -50,65 +50,67 @@ struct StagedPipelineFunctions {
     DecompressSequentialFunction<FloatT> decompress_sequential_api;
 };
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename PackBackendTag = backend::Scalar>
 void compress_unchecked(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output) noexcept {
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
     alignas(64) std::array<detail::SignedQuantizedValue, Layout::values> quantized{};
     detail::backend_implementation<backend::Scalar>::template quantize_unchecked<Bits>(
         input.first(Layout::values), inverse_scale, std::span<detail::SignedQuantizedValue>(quantized));
-    detail::backend_implementation<backend::Scalar>::template pack_unchecked<Bits, BlockBytes>(
+    detail::backend_implementation<PackBackendTag>::template pack_unchecked<Bits, BlockBytes>(
         std::span<const detail::SignedQuantizedValue>(quantized), output.first(Layout::bytes));
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename PackBackendTag = backend::Scalar>
 pernix_status compress_kernel(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output) noexcept {
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
     if (input.size() < Layout::values || output.size() < Layout::bytes) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    compress_unchecked<Bits, BlockBytes>(input, inverse_scale, output);
+    compress_unchecked<Bits, BlockBytes, FloatT, PackBackendTag>(input, inverse_scale, output);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename PackBackendTag = backend::Scalar>
 pernix_status compress_api(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output) {
-    using Pipeline = pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>;
-    using Staged = typename Pipeline::StagedCompressor;
+    using Staged = pernix::StagedCompressor<backend::Scalar, PackBackendTag, ScalarQuantizationPolicy, ScalarPackingPolicy,
+                                             Bits, BlockBytes, FloatT>;
     return Staged::compress(input, inverse_scale, output);
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename PackBackendTag = backend::Scalar>
 pernix_status compress_batch_kernel(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output,
                                     const u32 blocks) noexcept {
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
     for (u32 block = 0; block < blocks; ++block) {
-        compress_unchecked<Bits, BlockBytes>(input.subspan(static_cast<std::size_t>(block) * Layout::values, Layout::values), inverse_scale,
-                                             output.subspan(static_cast<std::size_t>(block) * Layout::bytes, Layout::bytes));
+        compress_unchecked<Bits, BlockBytes, FloatT, PackBackendTag>(
+            input.subspan(static_cast<std::size_t>(block) * Layout::values, Layout::values), inverse_scale,
+            output.subspan(static_cast<std::size_t>(block) * Layout::bytes, Layout::bytes));
     }
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename PackBackendTag = backend::Scalar>
 pernix_status compress_batch_api(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output,
                                  const u32 blocks) {
-    using Pipeline = pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>;
-    using Staged = typename Pipeline::StagedCompressor;
+    using Staged = pernix::StagedCompressor<backend::Scalar, PackBackendTag, ScalarQuantizationPolicy, ScalarPackingPolicy,
+                                             Bits, BlockBytes, FloatT>;
     return Staged::compress_blocks(input, inverse_scale, output, blocks);
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename Policy>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename PackBackendTag = backend::Scalar, typename Policy>
 pernix_status compress_parallel_api(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output,
                                      const u32 blocks, Policy policy, execution::Report* report) {
-    using Staged = typename pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>::StagedCompressor;
+    using Staged = pernix::StagedCompressor<backend::Scalar, PackBackendTag, ScalarQuantizationPolicy, ScalarPackingPolicy,
+                                             Bits, BlockBytes, FloatT>;
     return Staged::compress_blocks(input, inverse_scale, output, blocks, policy, report);
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename UnpackBackendTag = backend::Scalar>
 void decompress_unchecked(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                           const bool sign_values) noexcept {
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
     alignas(64) std::array<detail::RawPackedValue, Layout::values> unpacked{};
-    detail::backend_implementation<backend::Scalar>::template unpack_unchecked<Bits, BlockBytes>(
+    detail::backend_implementation<UnpackBackendTag>::template unpack_unchecked<Bits, BlockBytes>(
         input.first(Layout::bytes), std::span<detail::RawPackedValue>(unpacked));
     if (sign_values) {
         alignas(64) std::array<detail::SignedQuantizedValue, Layout::values> signed_values{};
@@ -123,88 +125,94 @@ void decompress_unchecked(const std::span<const u8> input, const FloatT scale, c
     }
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename UnpackBackendTag = backend::Scalar>
 pernix_status decompress_kernel(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                                 const bool sign_values) noexcept {
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
     if (input.size() < Layout::bytes || output.size() < Layout::values) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    decompress_unchecked<Bits, BlockBytes>(input, scale, output, sign_values);
+    decompress_unchecked<Bits, BlockBytes, FloatT, UnpackBackendTag>(input, scale, output, sign_values);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename UnpackBackendTag = backend::Scalar>
 pernix_status decompress_api(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                              const bool sign_values) {
-    using Pipeline = pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>;
-    using Staged = typename Pipeline::StagedDecompressor;
+    using Staged = pernix::StagedDecompressor<UnpackBackendTag, backend::Scalar, ScalarUnpackingPolicy,
+                                               ScalarDequantizationPolicy, Bits, BlockBytes, FloatT>;
     return Staged::decompress(input, scale, output, sign_values);
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename UnpackBackendTag = backend::Scalar>
 pernix_status decompress_batch_kernel(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                                       const u32 blocks, const bool sign_values) noexcept {
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
     for (u32 block = 0; block < blocks; ++block) {
-        decompress_unchecked<Bits, BlockBytes>(input.subspan(static_cast<std::size_t>(block) * Layout::bytes, Layout::bytes), scale,
-                                               output.subspan(static_cast<std::size_t>(block) * Layout::values, Layout::values), sign_values);
+        decompress_unchecked<Bits, BlockBytes, FloatT, UnpackBackendTag>(
+            input.subspan(static_cast<std::size_t>(block) * Layout::bytes, Layout::bytes), scale,
+            output.subspan(static_cast<std::size_t>(block) * Layout::values, Layout::values), sign_values);
     }
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename UnpackBackendTag = backend::Scalar>
 pernix_status decompress_batch_api(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                                    const u32 blocks, const bool sign_values) {
-    using Pipeline = pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>;
-    using Staged = typename Pipeline::StagedDecompressor;
+    using Staged = pernix::StagedDecompressor<UnpackBackendTag, backend::Scalar, ScalarUnpackingPolicy,
+                                               ScalarDequantizationPolicy, Bits, BlockBytes, FloatT>;
     return Staged::decompress_blocks(input, scale, output, blocks, sign_values);
 }
 
-template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename Policy>
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename UnpackBackendTag = backend::Scalar, typename Policy>
 pernix_status decompress_parallel_api(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
                                        const u32 blocks, const bool sign_values, Policy policy, execution::Report* report) {
-    using Staged = typename pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>::StagedDecompressor;
+    using Staged = pernix::StagedDecompressor<UnpackBackendTag, backend::Scalar, ScalarUnpackingPolicy,
+                                               ScalarDequantizationPolicy, Bits, BlockBytes, FloatT>;
     return Staged::decompress_blocks(input, scale, output, blocks, sign_values, policy, report);
 }
 
-template <typename FloatT, std::size_t BlockBytes, std::size_t... Indices>
+template <typename FloatT, std::size_t BlockBytes, typename PackBackendTag, typename UnpackBackendTag, std::size_t... Indices>
 constexpr auto make_block_pipeline_table(std::index_sequence<Indices...>) {
     return std::array<StagedPipelineFunctions<FloatT>, sizeof...(Indices)>{
         StagedPipelineFunctions<FloatT>{
-            &compress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &compress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &compress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &compress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::OpenMP>,
-            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::Sequential>,
-            &decompress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &decompress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &decompress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &decompress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::OpenMP>,
-            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::Sequential>}...};
+            &compress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag>,
+            &compress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag>,
+            &compress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag>,
+            &compress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag>,
+            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, execution::OpenMP>,
+            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag,
+                                   execution::Sequential>,
+            &decompress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag>,
+            &decompress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag>,
+            &decompress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag>,
+            &decompress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag>,
+            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, execution::OpenMP>,
+            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag,
+                                     execution::Sequential>}...};
 }
 
-template <typename FloatT, std::size_t BlockBytes>
+template <typename FloatT, std::size_t BlockBytes, typename PackBackendTag = backend::Scalar,
+          typename UnpackBackendTag = backend::Scalar>
 const StagedPipelineFunctions<FloatT>* select_pipeline_width(const u8 bit_width) noexcept {
-    static constexpr auto table = make_block_pipeline_table<FloatT, BlockBytes>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_block_pipeline_table<FloatT, BlockBytes, PackBackendTag, UnpackBackendTag>(
+        std::make_index_sequence<32>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
-template <typename FloatT>
+template <typename FloatT, typename PackBackendTag = backend::Scalar, typename UnpackBackendTag = backend::Scalar>
 const StagedPipelineFunctions<FloatT>* select_staged_pipeline(const u8 bit_width, const u32 block_bytes) noexcept {
     switch (block_bytes) {
         case 64:
-            return select_pipeline_width<FloatT, 64>(bit_width);
+            return select_pipeline_width<FloatT, 64, PackBackendTag, UnpackBackendTag>(bit_width);
         case 128:
-            return select_pipeline_width<FloatT, 128>(bit_width);
+            return select_pipeline_width<FloatT, 128, PackBackendTag, UnpackBackendTag>(bit_width);
         case 256:
-            return select_pipeline_width<FloatT, 256>(bit_width);
+            return select_pipeline_width<FloatT, 256, PackBackendTag, UnpackBackendTag>(bit_width);
         case 512:
-            return select_pipeline_width<FloatT, 512>(bit_width);
+            return select_pipeline_width<FloatT, 512, PackBackendTag, UnpackBackendTag>(bit_width);
         case 1024:
-            return select_pipeline_width<FloatT, 1024>(bit_width);
+            return select_pipeline_width<FloatT, 1024, PackBackendTag, UnpackBackendTag>(bit_width);
         default:
             return nullptr;
     }

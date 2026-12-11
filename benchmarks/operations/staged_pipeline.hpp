@@ -35,7 +35,11 @@ void run_staged_compress(benchmark::State& state, const BenchmarkCase& benchmark
     }
 
     const FloatT inverse_scale = static_cast<FloatT>(validation::signed_maximum(benchmark_case.bit_width));
-    const auto* functions = pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes);
+    const auto* functions = benchmark_case.stage_backend == nullptr
+                                ? pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes)
+                                : pipeline_support::select_staged_pipeline<FloatT, backend::BMI2,
+                                                                           backend::BMI2>(benchmark_case.bit_width,
+                                                                                          benchmark_case.block_bytes);
     if (functions == nullptr) {
         state.SkipWithError("staged compression selector returned no functions");
         return;
@@ -97,7 +101,11 @@ void run_staged_decompress(benchmark::State& state, const BenchmarkCase& benchma
 
     const bool sign_values = benchmark_case.sign_mode == validation::SignMode::Signed;
     const FloatT scale     = FloatT{1} / static_cast<FloatT>(validation::signed_maximum(benchmark_case.bit_width));
-    const auto* functions = pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes);
+    const auto* functions = benchmark_case.stage_backend == nullptr
+                                ? pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes)
+                                : pipeline_support::select_staged_pipeline<FloatT, backend::BMI2,
+                                                                           backend::BMI2>(benchmark_case.bit_width,
+                                                                                          benchmark_case.block_bytes);
     if (functions == nullptr) {
         state.SkipWithError("staged decompression selector returned no functions");
         return;

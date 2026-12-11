@@ -17,6 +17,7 @@ enum class Backend : u8 {
 
 namespace backend {
 struct Scalar {};
+struct BMI2 {};
 }  // namespace backend
 
 namespace internal::dispatch_registry {
@@ -29,9 +30,18 @@ struct backend_implementation;
 
 template <typename BackendTag>
 bool backend_parallel_safe() {
+    if constexpr (requires { backend_implementation<BackendTag>::thread_safe; })
+        return backend_implementation<BackendTag>::thread_safe;
     if constexpr (requires { backend_implementation<BackendTag>::backend_id; })
         return internal::dispatch_registry::thread_safe(backend_implementation<BackendTag>::backend_id);
     return false;
+}
+
+template <typename BackendTag>
+bool backend_available() noexcept {
+    if constexpr (requires { backend_implementation<BackendTag>::available(); })
+        return backend_implementation<BackendTag>::available();
+    return true;
 }
 }  // namespace detail
 }  // namespace pernix

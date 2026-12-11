@@ -8,7 +8,7 @@ option('fortran', type: 'feature', value: 'disabled', description: 'Build the op
 
 option('x86_64', type: 'feature', value: 'auto', description: 'Enable x86-64 architecture-specific backends')
 option('x86_avx2', type: 'feature', value: 'auto', description: 'Enable the AVX2 backend when supported by the target compiler')
-option('x86_bmi2', type: 'feature', value: 'auto', description: 'Enable the BMI2 backend when supported by the target compiler')
+option('x86_bmi2', type: 'feature', value: 'auto', description: 'Enable independent BMI2 packing stages and the legacy AVX2+BMI2 codec')
 option('x86_avx512_vbmi', type: 'feature', value: 'disabled', description: 'Enable the AVX-512 VBMI backend')
 
 option('arm64', type: 'feature', value: 'auto', description: 'Enable ARM64 architecture-specific backends')

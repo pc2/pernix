@@ -288,3 +288,12 @@ The benchmark framework does not add CUDA support, cache eviction, NUMA first-to
 or CI speed thresholds. The initial benchmark
 VM is virtualized and is suitable for functional validation and preliminary comparisons only. Slurm execution on Otus
 or Noctua 2 and physical HPC baselines must be run separately.
+
+PEXT/PDEP performance depends on the CPU implementation. Published `uops.info` measurements report about 19 cycles of
+throughput for 64-bit register PEXT and PDEP on AMD Zen 2, compared with about one instruction per cycle and three-cycle
+register latency on Zen 4; its Skylake-X entries also report three-cycle latency and one-per-cycle throughput. These are
+instruction measurements, not end-to-end codec results. The local Xeon results are not an AMD baseline, so benchmark on
+the target CPU and do not infer a vendor-wide dispatch rule from the BMI2 feature bit alone. See the
+[PEXT](https://uops.info/html-instr/PEXT_R64_R64_R64.html),
+[PDEP](https://uops.info/html-instr/PDEP_R64_R64_R64.html), and
+[Agner Fog instruction tables](https://www.agner.org/optimize/instruction_tables.pdf).

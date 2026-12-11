@@ -6,9 +6,22 @@
 #include <pernix/pernix.h>
 
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <span>
 
 namespace pernix::detail {
+template <typename InputT, typename OutputT>
+inline bool spans_overlap(const std::span<const InputT> input, const std::span<OutputT> output) noexcept {
+    if (input.empty() || output.empty()) return false;
+    if (input.data() == nullptr || output.data() == nullptr) return true;
+    constexpr auto max = std::numeric_limits<std::size_t>::max();
+    if (input.size() > max / sizeof(InputT) || output.size() > max / sizeof(OutputT)) return true;
+    const auto first = reinterpret_cast<std::uintptr_t>(input.data());
+    const auto second = reinterpret_cast<std::uintptr_t>(output.data());
+    return first <= second ? second - first < input.size() * sizeof(InputT)
+                           : first - second < output.size() * sizeof(OutputT);
+}
 template <typename FloatT>
 inline bool is_valid_scale(const FloatT scale) noexcept {
     return std::isfinite(scale) && scale > FloatT{0};

@@ -5,6 +5,7 @@
 #include <pernix/detail/validation.hpp>
 #include <pernix/fallback/scalar_compression.h>
 #include <pernix/fallback/scalar_decompression.h>
+#include <pernix/dispatch/select.h>
 
 #include <span>
 #include <type_traits>
@@ -12,6 +13,7 @@
 namespace pernix::detail {
 template <>
 struct backend_implementation<backend::Scalar> {
+    static constexpr Backend backend_id = Backend::Fallback;
     template <unsigned Bits, typename FloatT>
     static void quantize_unchecked(const std::span<const FloatT> input, const FloatT inverse_scale,
                                    const std::span<SignedQuantizedValue> output) noexcept {

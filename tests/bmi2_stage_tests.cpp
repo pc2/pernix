@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -25,28 +26,60 @@ void verify_bmi2_pack_unpack_configuration() {
     std::vector<i32> signed_values(values_count);
     std::vector<u8> expected(bytes_count), signed_packed(bytes_count), raw_packed(bytes_count), kernel_packed(bytes_count);
     std::vector<u32> expected_unpacked(values_count), actual_unpacked(values_count), kernel_unpacked(values_count);
-    for (std::size_t index = 0; index < values_count; ++index) {
-        raw[index] = static_cast<u32>(index * 0x9e3779b9U + Bits * 0x85ebca6bU + BlockBytes);
-        signed_values[index] = std::bit_cast<i32>(raw[index]);
+    for (unsigned pattern = 0; pattern < 8; ++pattern) {
+        SCOPED_TRACE(::testing::Message() << "bits=" << Bits << " block_bytes=" << BlockBytes << " pattern=" << pattern);
+        for (std::size_t index = 0; index < values_count; ++index) {
+            const u32 walking_bit = u32{1} << (index % 32U);
+            switch (pattern) {
+                case 0: raw[index] = 0; break;
+                case 1: raw[index] = std::numeric_limits<u32>::max(); break;
+                case 2: raw[index] = u32{1} << 31U; break;
+                case 3: raw[index] = static_cast<u32>(std::numeric_limits<i32>::max()); break;
+                case 4: raw[index] = index % 2U == 0U ? 0xaaaaaaaaU : 0x55555555U; break;
+                case 5: raw[index] = walking_bit; break;
+                case 6: raw[index] = ~walking_bit; break;
+                default: raw[index] = static_cast<u32>(index * 0x9e3779b9U + Bits * 0x85ebca6bU + BlockBytes); break;
+            }
+            signed_values[index] = std::bit_cast<i32>(raw[index]);
+        }
+
+        ASSERT_TRUE(pernix::validation::pack_raw_values(raw, Bits, BlockBytes, expected));
+        ASSERT_TRUE(pernix::validation::unpack_raw_values(expected, Bits, BlockBytes, blocks, expected_unpacked));
+
+        ASSERT_EQ(SignedPacker::pack_blocks(signed_values, signed_packed, blocks), PERNIX_STATUS_OK);
+        ASSERT_EQ(RawPacker::pack_blocks(raw, raw_packed, blocks), PERNIX_STATUS_OK);
+        EXPECT_EQ(signed_packed, expected);
+        EXPECT_EQ(raw_packed, expected);
+
+        pernix::detail::backend_implementation<pernix::backend::BMI2>::template pack_blocks_unchecked<Bits, BlockBytes>(
+            std::span<const u32>(raw), std::span<u8>(kernel_packed), blocks);
+        EXPECT_EQ(kernel_packed, expected);
+
+        ASSERT_EQ(Unpacker::unpack_blocks(expected, actual_unpacked, blocks), PERNIX_STATUS_OK);
+        EXPECT_EQ(actual_unpacked, expected_unpacked);
+        pernix::detail::backend_implementation<pernix::backend::BMI2>::template unpack_blocks_unchecked<Bits, BlockBytes>(
+            std::span<const u8>(expected), std::span<u32>(kernel_unpacked), blocks);
+        EXPECT_EQ(kernel_unpacked, expected_unpacked);
     }
 
-    ASSERT_TRUE(pernix::validation::pack_raw_values(raw, Bits, BlockBytes, expected));
-    ASSERT_TRUE(pernix::validation::unpack_raw_values(expected, Bits, BlockBytes, blocks, expected_unpacked));
+    std::vector<u8> guarded_packed(bytes_count + 2U, 0xa5U);
+    const std::span<u8> unaligned_output(guarded_packed.data() + 1U, bytes_count);
+    ASSERT_EQ(SignedPacker::pack_blocks(signed_values, unaligned_output, blocks), PERNIX_STATUS_OK);
+    EXPECT_TRUE(std::equal(unaligned_output.begin(), unaligned_output.end(), expected.begin()));
+    EXPECT_EQ(guarded_packed.front(), 0xa5U);
+    EXPECT_EQ(guarded_packed.back(), 0xa5U);
 
-    ASSERT_EQ(SignedPacker::pack_blocks(signed_values, signed_packed, blocks), PERNIX_STATUS_OK);
-    ASSERT_EQ(RawPacker::pack_blocks(raw, raw_packed, blocks), PERNIX_STATUS_OK);
-    EXPECT_EQ(signed_packed, expected);
-    EXPECT_EQ(raw_packed, expected);
-
-    pernix::detail::backend_implementation<pernix::backend::BMI2>::template pack_blocks_unchecked<Bits, BlockBytes>(
-        std::span<const u32>(raw), std::span<u8>(kernel_packed), blocks);
-    EXPECT_EQ(kernel_packed, expected);
-
-    ASSERT_EQ(Unpacker::unpack_blocks(expected, actual_unpacked, blocks), PERNIX_STATUS_OK);
-    EXPECT_EQ(actual_unpacked, expected_unpacked);
-    pernix::detail::backend_implementation<pernix::backend::BMI2>::template unpack_blocks_unchecked<Bits, BlockBytes>(
-        std::span<const u8>(expected), std::span<u32>(kernel_unpacked), blocks);
-    EXPECT_EQ(kernel_unpacked, expected_unpacked);
+    std::vector<u8> guarded_input(bytes_count + 2U, 0xa5U);
+    std::copy(expected.begin(), expected.end(), guarded_input.begin() + 1);
+    std::vector<u32> guarded_values(values_count + 2U, 0xdeadbeefU);
+    const std::span<const u8> unaligned_input(guarded_input.data() + 1U, bytes_count);
+    const std::span<u32> guarded_output(guarded_values.data() + 1U, values_count);
+    ASSERT_EQ(Unpacker::unpack_blocks(unaligned_input, guarded_output, blocks), PERNIX_STATUS_OK);
+    EXPECT_TRUE(std::equal(guarded_output.begin(), guarded_output.end(), expected_unpacked.begin()));
+    EXPECT_EQ(guarded_input.front(), 0xa5U);
+    EXPECT_EQ(guarded_input.back(), 0xa5U);
+    EXPECT_EQ(guarded_values.front(), 0xdeadbeefU);
+    EXPECT_EQ(guarded_values.back(), 0xdeadbeefU);
 
     std::vector<u8> single_packed(BlockBytes);
     std::vector<u32> single_unpacked(Layout::values);
@@ -176,4 +209,27 @@ TEST(Bmi2StageTest, ScalarAndBmi2MixedPipelinesCoverTypesAndSignModes) {
     verify_mixed_pipeline_widths<256, float>(std::make_index_sequence<10>{});
     verify_mixed_pipeline_widths<64, double>(std::make_index_sequence<10>{});
     verify_mixed_pipeline_widths<256, double>(std::make_index_sequence<10>{});
+}
+
+TEST(Bmi2StageTest, InvalidBatchSizesLeaveDestinationCanariesUntouched) {
+    if (!pernix::detail::backend_available<pernix::backend::BMI2>()) GTEST_SKIP() << "BMI2 stage unavailable";
+    constexpr unsigned bits = 12;
+    constexpr std::size_t block_bytes = 64;
+    constexpr u32 blocks = 3;
+    constexpr std::size_t value_count = pernix::detail::BlockLayout<bits, block_bytes>::values * blocks;
+    constexpr std::size_t byte_count = block_bytes * blocks;
+    std::vector<i32> values(value_count, -1);
+    std::vector<u8> short_output(byte_count + 2U, 0xa5U);
+    const std::span<u8> undersized_output(short_output.data() + 1U, byte_count - 1U);
+    EXPECT_EQ((pernix::Packer<pernix::backend::BMI2, bits, block_bytes, i32>::pack_blocks(values, undersized_output, blocks)),
+              PERNIX_STATUS_INVALID_ARGUMENT);
+    EXPECT_TRUE(std::all_of(short_output.begin(), short_output.end(), [](u8 value) { return value == 0xa5U; }));
+
+    std::vector<u8> short_input(byte_count + 2U, 0);
+    const std::span<const u8> undersized_input(short_input.data() + 1U, byte_count - 1U);
+    std::vector<u32> output(value_count + 2U, 0xdeadbeefU);
+    const std::span<u32> guarded_output(output.data() + 1U, value_count);
+    EXPECT_EQ((pernix::Unpacker<pernix::backend::BMI2, bits, block_bytes>::unpack_blocks(undersized_input, guarded_output, blocks)),
+              PERNIX_STATUS_INVALID_ARGUMENT);
+    EXPECT_TRUE(std::all_of(output.begin(), output.end(), [](u32 value) { return value == 0xdeadbeefU; }));
 }

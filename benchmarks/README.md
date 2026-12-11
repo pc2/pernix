@@ -66,6 +66,12 @@ modes, and sequential/OpenMP policies.
 Do not advertise a kernel as AVX2, BMI2, or another ISA implementation if it calls a scalar substitute. Do not mark a
 backend thread-safe unless its codec state and kernels support concurrent independent calls.
 
+The independent BMI2 stage is the current example of this extension path: its typed interfaces live in the public stage
+API, its implementation is isolated in an x86-64 target compiled with `-mbmi2`, its capability descriptor requires BMI2
+without inheriting the fused AVX2/BMI2 requirement, and the shared stage and pipeline selectors register it without a
+second benchmark loop. A future independent AVX2 quantizer can be added as another registered stage and composed through
+the existing `Pipeline` policies.
+
 ## Build and run
 
 Benchmarks are disabled by default. A library-only setup does not require Google Benchmark or download its wrap. When

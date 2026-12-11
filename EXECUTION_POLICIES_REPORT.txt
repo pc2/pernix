@@ -1,0 +1,277 @@
+# Execution policies report
+
+## Repository state
+
+- Working branch: `feat/execution-policies`.
+- Base: `d2ee3b47f6130c01cdd7a252dfdc3963c660b1e7` (`feat/scalar-modernization`).
+- The execution and benchmark measurements below use clean commit `25aae7b645bb` (`fix: honor OpenMP places in benchmark thread limits`); benchmark JSON records `git_dirty=false`.
+- Goal commits, oldest first: `2f1568b`, `d3c5a85`, `4979c83`, `d500dd5`, `7864495`, `db03f6f`, and `25aae7b`. The report is committed separately after measurements.
+- All implementation commits use the configured SSH signing key. `git log --show-signature` reports `G`/Good ED25519 signatures for `felix@sternberg.cx` (key fingerprint `SHA256:tj9fU5dBQw8R2YwIH0rGmyqmppaKGvHT5Wzs7ebNck8`). Git also prints a local `allowed_signers: missing key` warning; the commit signatures themselves verify as good.
+- The final working tree was verified clean after the signed report commit.
+- Benchmark JSON and validation logs are kept under `/home/woobb/.cache/pernix/execution-policies/`, outside the repository. No generated results are tracked.
+- No changes were pushed and no pull request was created.
+
+## Architecture
+
+`pernix::execution::Sequential` and `pernix::execution::OpenMP` select scheduling independently from the codec backend, width, block size, float type, and fused or staged pipeline. Existing overloads stay sequential. The typed APIs add policy overloads for quantization, dequantization, packing, unpacking, compression, and decompression. Fused and staged pipelines use the same production executor and native batch kernels.
+
+`detail::execution::partition` divides a count into balanced, contiguous ranges using overflow-safe arithmetic. Span operations partition values; block operations partition whole blocks. A compressed block is never split between workers. The staged codec keeps intermediate values private to the worker processing that block. Validation covers the complete workload before execution starts.
+
+The compiled library contains the OpenMP executor in `src/execution.cpp`. Builds without OpenMP provide the sequential policy and report an explicit OpenMP request as `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`. Header-only consumers use the sequential policy by default; `PERNIX_HEADER_ONLY_OPENMP` selects the opt-in inline executor. Header-only OpenMP options use a distinct configuration type, so mixed sequential/OpenMP translation units do not emit conflicting template instantiations.
+
+The runtime `Dispatcher` resolves the backend and native kernel once per call, then executes contiguous batch ranges. Thread-safety remains a backend-registry capability. Unsafe AVX2 configurations remain rejected; only configurations already declared safe can be dispatched in parallel.
+
+For example, the same policy can be passed to each independent stage and to fused or staged pipelines; calls without the policy remain sequential:
+
+```cpp
+using Scalar = pernix::backend::Scalar;
+using Codec = pernix::Pipeline<Scalar, 12, 64, float>;
+pernix::execution::OpenMP policy{.threads = 4};
+pernix::Quantizer<Scalar, 12, float>::quantize(input, inverse_scale, quantized, policy);
+pernix::Packer<Scalar, 12, 64, i32>::pack_blocks(quantized, packed, blocks, policy);
+pernix::Unpacker<Scalar, 12, 64>::unpack_blocks(packed, raw, blocks, policy);
+pernix::Dequantizer<Scalar, 12, float>::dequantize<i32>(quantized, scale, output, policy);
+Codec::FusedCompressor::compress_blocks(input, inverse_scale, packed, blocks, policy);
+Codec::FusedDecompressor::decompress_blocks(packed, scale, output, blocks, true, policy);
+Codec::StagedCompressor::compress_blocks(input, inverse_scale, packed, blocks, policy);
+Codec::StagedDecompressor::decompress_blocks(packed, scale, output, blocks, true, policy);
+```
+
+The C ABI adds size-versioned `pernix_execution_options` and `pernix_execution_report`, `pernix_openmp_available`, and four additive batch functions: `pernix_compress_blocks_f32_ex`, `pernix_compress_blocks_f64_ex`, `pernix_decompress_blocks_f32_ex`, and `pernix_decompress_blocks_f64_ex`. Existing C and Fortran entry points are unchanged and remain sequential by default. The new C API tests cover both float types, unsupported structure sizes, zero blocks, and status/report behavior.
+
+## OpenMP integration
+
+Meson uses `-Dopenmp=enabled|disabled|auto`; detection is independent of test and benchmark options. The production library links OpenMP when enabled. `openmp_available()` reports the compiled library or explicitly configured header-only executor, not an unrelated translation unit's `_OPENMP` macro.
+
+Installed packages provide:
+
+- `pernix.pc` for compiled consumers. It propagates compiled-library and backend metadata macros without ISA-specific `-m` flags.
+- `pernix-header-only.pc` for sequential header-only consumers. It adds no OpenMP flag.
+- `pernix-header-only-openmp.pc` for header-only OpenMP consumers. It propagates the compiler and linker OpenMP dependency.
+
+The installed static consumer was compiled with `pkg-config --static`; its link flags included `-fopenmp`, and `ldd` showed `libgomp.so.1`. The installed shared consumer ran with the staged `libpernix.so.1` and `libgomp.so.1`. Installed header-only OpenMP and sequential consumers also compiled and ran; the sequential package exposed no OpenMP flag. Static and shared library-only builds had both tests and benchmarks disabled and still ran the production API. An OpenMP-disabled shared library had no `libgomp` dependency.
+
+## Execution semantics
+
+- `OpenMP::threads = 0` uses the runtime default; positive values are bounded by `omp_get_max_threads()`, `omp_get_num_procs()`, `omp_get_thread_limit()`, and the number of independent units. The actual team size determines the final partition.
+- `min_bytes_per_thread` defaults to 16 KiB of estimated logical input work per worker. Automatic mode falls back to sequential below that threshold. `force_parallel=true` bypasses the threshold; a forced one-thread OpenMP call still measures the OpenMP region.
+- Calls made inside an existing OpenMP region execute sequentially, including forced calls. The report identifies nested fallback.
+- Production execution does not call OpenMP global configuration setters. The benchmark executable sets its own dynamic-team and nesting controls. Its metadata records both the OpenMP runtime processor count and the initial thread's effective affinity because `OMP_PROC_BIND` can bind that thread to one place before `main` runs.
+- Parallel callbacks write disjoint ranges. Errors are returned, with the lowest failing worker index selected if multiple workers fail. Exceptions are caught inside the OpenMP callback boundary: `std::bad_alloc` maps to `PERNIX_STATUS_OUT_OF_MEMORY`, and other exceptions map to `PERNIX_STATUS_INVALID_ARGUMENT`.
+- Workers use the initiating thread's floating-point rounding mode and restore their prior rounding mode. Exception flags are not collected across the team; flags raised by work on the caller's own OpenMP thread may remain set. Full floating-point exception-flag equivalence with sequential execution is not promised.
+- Inputs and outputs to policy-aware APIs must not overlap. Independent callers can share a configured dispatcher when their buffers are disjoint and the dispatcher is not moved or destroyed during a call.
+
+## Benchmark consolidation
+
+`validation/execution.hpp` now adapts the production executor and shared partition function. It no longer owns a parallel scheduler. Kernel-mode cases use the production range executor around selected native kernels; API-mode OpenMP cases call the public policy-aware operations. Existing forced OpenMP names remain stable. Explicit sequential policy cases append `/policy:explicit`; automatic OpenMP cases append `/mode:auto`.
+
+Benchmark counters report requested threads, actual threads, effective OpenMP, fallback reason, forced/automatic mode, and threshold. JSON context records source revision and dirty state, compiler and flags, backend registry, CPU, process/thread affinity, OpenMP processor count and runtime state. A benchmark-smoke run under `OMP_PROC_BIND=close OMP_PLACES=cores` caught and led to a fix for thread-limit detection when the initial thread is bound.
+
+## Performance evaluation
+
+All measurements are from the virtualized development VM, not controlled physical HPC hardware. The VM reported an Intel Xeon W-2133 at 3.60 GHz, eight logical CPUs on one NUMA node, GCC 15.2.0, Google Benchmark 1.8.4, and affinity CPUs 0–7. Runs used `taskset -c 0-7`, three repetitions, and the minimum time shown below. Results varied across repetitions; no hardware performance counters were available.
+
+### Matched historical matrix
+
+The clean base JSON is at `/home/woobb/.cache/pernix/execution-policies/baseline-d2ee3b4/scalar-operations-clean.json`. It has 3,240 timed rows covering 1,080 names: six scalar operations, widths 1/12/24/25/32, 64/256-byte blocks, 4 KiB/256 KiB workloads, f32/f64 where applicable, fused/staged compression and decompression, and sequential/forced OpenMP at one/four threads. It used three repetitions and a 5 ms minimum.
+
+The matched candidate JSON is `candidate/scalar-operations-commit-25aae7b-unbound.json`. It has 8,928 timed rows across 2,976 names, including the 1,080 exact base names plus new API cases and safe AVX2/BMI2 cases. All rows completed without errors or skips. For the historical comparison, the median of the three repetitions was computed per exact matching name, then the ratio `base time / candidate time` was summarized. A ratio above 1 means the candidate was faster.
+
+| Execution mode | Median ratio | 10th–90th percentile | Interpretation |
+|---|---:|---:|---|
+| Sequential | 1.014 | 0.907–1.253 | Median candidate time is effectively unchanged, about 1% faster. |
+| Forced OpenMP, 1 thread | 0.915 | 0.701–1.124 | Candidate is about 9% slower at the median; small calls show executor overhead. |
+| Forced OpenMP, 4 threads | 1.013 | 0.689–1.497 | Median is neutral; per-case and run-to-run variation is broad. |
+
+Per-operation median base/candidate ratios:
+
+| Operation | Sequential | OpenMP, 1 thread | OpenMP, 4 threads |
+|---|---:|---:|---:|
+| Compress | 1.035 | 0.975 | 0.978 |
+| Decompress | 1.022 | 0.902 | 1.020 |
+| Quantize | 1.094 | 0.853 | 0.993 |
+| Dequantize | 0.998 | 0.842 | 0.947 |
+| Pack | 1.005 | 0.813 | 1.039 |
+| Unpack | 1.019 | 0.839 | 1.097 |
+
+The direct sequential path was also compared with an explicit `Sequential` policy across 992 matching names. The median explicit/direct time ratio was 0.997, with a 10th–90th percentile of 0.932–1.047. This gives no evidence of a systematic sequential-policy overhead on this VM.
+
+### Forced and automatic scaling
+
+The API scaling JSON files are `candidate/scaling-api-forced-commit-25aae7b.json` and `candidate/scaling-api-auto-commit-25aae7b.json`. Each contains 2,970 timed rows across 990 names, with no errors. Cases cover width 12, 64-byte blocks, 1 KiB through 1 MiB, all six operations, f32/f64 where applicable, scalar and safe SIMD descriptors, and one/two/four/eight requested threads. Three repetitions used a 10 ms minimum.
+
+For scalar API cases, the median forced four-thread speedup over direct sequential execution was:
+
+| Workload | 1 KiB | 4 KiB | 16 KiB | 64 KiB | 256 KiB | 1 MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Median across operations/types | 0.095× | 0.309× | 0.806× | 1.498× | 1.966× | 1.859× |
+
+At 64 KiB, four-thread scalar speedups by operation were 2.13× compress, 1.74× decompress, 1.09× quantize, 0.88× dequantize, 1.58× pack, and 1.68× unpack. At 1 MiB they were 2.51×, 1.68×, 1.91×, 1.70×, 2.34×, and 1.14× respectively. Thus the crossover varies by operation and backend. The AVX2 and BMI2 API cases also showed substantial forced-parallel overhead at small sizes, then positive scaling on larger batches.
+
+With automatic mode and the default 16 KiB-per-worker threshold, every 1 KiB and 4 KiB OpenMP request fell back to sequential. At 16 KiB, one-thread cases executed OpenMP for 93/99 configurations; two/four/eight-thread cases all fell back. At 64 KiB, one/two-thread cases executed 99/99, four-thread cases 48/99, and eight-thread cases 0/99. At 256 KiB and 1 MiB, all 99 configurations per requested team size executed OpenMP. Whole-block rounding and operation input sizes explain the partial 16/64 KiB groups. These results support a conservative default threshold, not a universal break-even claim.
+
+### Large batch scaling and SIMD
+
+`candidate/large-pipeline-api-commit-25aae7b.json` contains 1,440 timed rows across 480 names, with no errors or skips. It measured API-mode fused and staged compress/decompress at 4/16/64/256 MiB, f32/f64, width 12, 64-byte blocks, and one/two/four/eight requested threads. It covered the scalar, AVX2, and BMI2 backend descriptors. The following values are median speedups over the matching sequential case across the available operation/type/pipeline cases for each backend descriptor:
+
+| Workload | Descriptor | 1 thread | 2 threads | 4 threads | 8 threads |
+|---:|---|---:|---:|---:|---:|
+| 4 MiB | scalar | 0.98× | 0.69× | 1.24× | 1.20× |
+| 4 MiB | AVX2 | 0.97× | 1.06× | 1.22× | 1.70× |
+| 4 MiB | BMI2 | 0.99× | 0.96× | 1.38× | 2.33× |
+| 64 MiB | scalar | 0.99× | 1.42× | 2.10× | 2.82× |
+| 64 MiB | AVX2 | 0.99× | 1.29× | 1.88× | 2.34× |
+| 64 MiB | BMI2 | 1.01× | 1.29× | 1.82× | 2.89× |
+| 256 MiB | scalar | 1.01× | 1.94× | 3.25× | 3.69× |
+| 256 MiB | AVX2 | 1.02× | 1.79× | 2.59× | 2.99× |
+| 256 MiB | BMI2 | 1.00× | 1.81× | 2.76× | 4.74× |
+
+At 256 MiB, four-thread parallel efficiency (speedup divided by four) was 0.81 for scalar, 0.65 for AVX2, and 0.69 for BMI2. These are VM measurements with limited repetitions; the sublinear scaling and variation do not establish physical-machine throughput. The matched SIMD configurations were admitted by registry capability checks; known unsafe AVX2 combinations remain excluded.
+
+`perf` 7.0.14 was installed, but `perf stat -e cycles,instructions -- true` was denied because `perf_event_paranoid=4` and the VM lacks the required performance-monitoring capability. No hardware-counter or call-graph result is claimed.
+
+## Correctness and validation
+
+Meson group counts are complete test executions, not just configurations. GoogleTest counts include skipped architecture- or policy-specific tests; those skips are not counted as passes.
+
+| Configuration | Result |
+|---|---|
+| GCC 15.2 release, OpenMP, AVX2/BMI2, tests and benchmarks enabled | Build passed; 9/9 Meson groups passed; 1,102 GoogleTests passed and 205 skipped. A final no-rebuild rerun also passed 9/9. |
+| GCC 15.2 release, OpenMP disabled, stdpar header-only enabled, scalar-only | Build passed; 7/7 groups passed; 896 GoogleTests passed and 399 skipped. Header-only stdpar filter: 10/10 passed. |
+| Clang 21.1 release, OpenMP disabled | Build and 7/7 groups passed; 1,084 GoogleTests passed and 215 skipped. The updated f64 C API test was also compiled and run in the Clang OpenMP and GCC no-OpenMP stdpar configurations. |
+| Clang 21.1 release, OpenMP enabled, scalar-only | Build and 9/9 groups passed; 917 GoogleTests passed and 390 skipped. Forced smoke: 288 rows, zero errors. Automatic smoke at a 1 MiB threshold: 48 rows, all sequential threshold fallbacks, zero errors. |
+| GCC release with Fortran, examples, and OpenMP enabled | Build and 14/14 groups passed; 904 GoogleTests passed and 390 skipped. The Fortran round-trip and Fortran example both ran successfully. |
+| GCC debug, OpenMP enabled, scalar-only | Build and 9/9 groups passed; 904 GoogleTests passed and 390 skipped. |
+| GCC ASan/UBSan debug, OpenMP enabled, scalar-only | Build and 9/9 groups passed; 904 GoogleTests passed and 390 skipped. |
+| GCC debugoptimized, `profiling=true`, OpenMP enabled | Production library built with frame pointers and an external policy-aware consumer ran. A tests-enabled full build was attempted, but GCC could not write temporary assembly for `execution_codec_tests.cpp` after the VM `/tmp` quota was reached; the focused production consumer passed after tests were disabled. |
+
+GCC and Clang ThreadSanitizer runs did not yield trustworthy OpenMP results. GCC TSan reported races across a minimal libgomp barrier control; Clang TSan with libomp reported the same class of barrier warnings. Logs and controls are preserved at `/home/woobb/.cache/pernix/execution-policies/pernix-execution-tsan.log` and `pernix-tsan-openmp-control.log`. These runs are recorded as unsupported by this VM's sanitizer/runtime pairing, not as clean TSan passes.
+
+Additional executed checks:
+
+- Runtime policy tests cover balanced partitions, small-work fallback, forced one-thread OpenMP, threshold and nested fallbacks, rounding modes, callback status/exception translation, and concurrent calls through a shared dispatcher with disjoint buffers.
+- Codec tests compare all six operations and fused/staged pipelines with independent scalar oracles across f32/f64, signed/unsigned decode, widths 1–32, and block sizes 64–1024.
+- C API tests exercised f32/f64 `_ex` compression/decompression, size validation, and zero-block calls.
+- Mixed sequential/OpenMP translation units linked and ran together. Header-only sequential and OpenMP suites both passed.
+- GCC OpenMP benchmark smoke under `OMP_PROC_BIND=close OMP_PLACES=cores`: 710 rows, zero errors, clean commit metadata, eight OpenMP processors reported, and thread counters matched requested names.
+- Clang sequential benchmark smoke: 118 rows, six operations, zero errors.
+- Installed static, shared, header-only OpenMP, and sequential header-only consumers compiled and ran through staged pkg-config files. The static consumer linked `libgomp`; the shared library's runtime dependency was present.
+- `git diff --check`, CI YAML parsing, and `shellcheck -x benchmarks/slurm/benchmark.sbatch` passed.
+
+## Outstanding issues and limitations
+
+### Environment-dependent validation
+
+- TSan cannot be interpreted with the installed GCC/libgomp or Clang/libomp pairings because the runtimes' barrier synchronization is not recognized by the sanitizer, including in minimal controls. A TSan-compatible OpenMP toolchain should rerun the documented tests.
+- The debugoptimized production library and focused consumer passed, but the complete tests-enabled debugoptimized build hit the VM's temporary assembly quota. Debug and ASan/UBSan full suites passed in separate build types.
+- `perf` counters are unavailable under `perf_event_paranoid=4`. The performance analysis therefore uses wall-clock measurements only.
+- The VM is x86_64. ARM runtime execution was unavailable locally. CI includes an ARM64 runner, but that job was not run from this VM.
+- OpenMP performance thresholds and scaling results are host-dependent. The collected VM data is not a substitute for controlled physical CPU, NUMA, or HPC measurements.
+
+### Inherited stdpar limitation
+
+The existing stdpar fallback defaults to sequential `std::for_each_n` over grouped values. `-Dstdpar=enabled` exposes it in the header-only target when `<execution>` is available; Meson does not enable `PERNIX_STDPAR_USE_PARALLEL_POLICY`, and no TBB runtime is installed here. The compiled library keeps the public backend enum but does not register stdpar because the existing compiled selector has unresolved stdpar symbols. The compiled dispatcher correctly returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`; this is an inherited integration limitation, not a new execution scheduler.
+
+## Reproduction
+
+Run from the repository root. Build directories and result paths below are examples; benchmark output should stay outside the source tree.
+
+### Sequential-only and production OpenMP builds
+
+```bash
+meson setup build-noomp . --buildtype=release -Dtests=enabled -Dopenmp=disabled \
+  -Dx86_64=disabled -Darm64=disabled
+meson compile -C build-noomp -j 2
+meson test -C build-noomp --no-rebuild --print-errorlogs
+
+meson setup build-openmp . --buildtype=release -Dtests=enabled -Dopenmp=enabled \
+  -Dx86_avx2=enabled -Dx86_bmi2=enabled
+meson compile -C build-openmp -j 2
+meson test -C build-openmp --no-rebuild --print-errorlogs
+```
+
+### Library-only, static/shared, and installed consumers
+
+```bash
+for kind in static shared; do
+  meson setup "build-$kind" . --prefix=/usr/local --buildtype=release \
+    --default-library="$kind" -Dtests=disabled -Dbenchmarks=disabled \
+    -Dinstall=true -Dopenmp=enabled -Dx86_64=disabled -Darm64=disabled
+  meson compile -C "build-$kind" -j 2
+  meson install -C "build-$kind" --destdir "$PWD/stage-$kind"
+  export PKG_CONFIG_PATH="$(find "$PWD/stage-$kind" -type d -name pkgconfig -print | paste -sd: -)"
+  export PKG_CONFIG_SYSROOT_DIR="$PWD/stage-$kind"
+  c++ -std=c++20 $(pkg-config --cflags pernix) tests/installed_execution_consumer.cpp \
+    $(pkg-config --static --libs pernix) -o "/tmp/pernix-$kind-consumer"
+  export LD_LIBRARY_PATH="$(dirname "$(find "$PWD/stage-$kind" -type f \( -name 'libpernix.so.*' -o -name 'libpernix.a' \) -print -quit)")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  "/tmp/pernix-$kind-consumer"
+done
+```
+
+For installed header-only consumers, use `pkg-config --cflags pernix-header-only` with `tests/installed_sequential_consumer.cpp` and no OpenMP flag; use `pkg-config --cflags --libs pernix-header-only-openmp` with `tests/installed_execution_consumer.cpp` and `OMP_DYNAMIC=FALSE OMP_NUM_THREADS=2`.
+
+### Sanitizer and profiling builds
+
+```bash
+meson setup build-asan-ubsan . --buildtype=debug -Db_sanitize=address,undefined \
+  -Dtests=enabled -Dbenchmarks=disabled -Dopenmp=enabled \
+  -Dx86_64=disabled -Darm64=disabled
+meson compile -C build-asan-ubsan -j 2
+meson test -C build-asan-ubsan --no-rebuild --print-errorlogs
+
+meson setup build-profile . --buildtype=debugoptimized -Dprofiling=true \
+  -Dtests=disabled -Dbenchmarks=disabled -Dopenmp=enabled \
+  -Dx86_64=disabled -Darm64=disabled
+meson compile -C build-profile -j 2
+perf stat -e cycles,instructions build-profile/src/libpernix.so.0.1.0
+```
+
+The final command requires a runnable workload and a VM with performance-counter access; it was denied in this environment.
+
+### JSON benchmarks
+
+Configure a release benchmark build with OpenMP and the available backends:
+
+```bash
+meson setup build-bench . --buildtype=release -Dbenchmarks=enabled -Dtests=enabled \
+  -Dopenmp=enabled -Dx86_64=enabled -Dinstall=false
+meson compile -C build-bench -j 2
+```
+
+Matched historical matrix:
+
+```bash
+taskset -c 0-7 env OMP_DYNAMIC=FALSE OMP_PROC_BIND=FALSE OMP_PLACES=cores \
+  build-bench/benchmarks/pernix-bench --pernix-suite=full \
+  --pernix-bits=1,12,24,25,32 --pernix-blocks=64,256 \
+  --pernix-sizes=4096,262144 --pernix-threads=1,4 --pernix-openmp-mode=forced \
+  --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+  --benchmark_out=/tmp/pernix-scalar-operations.json --benchmark_out_format=json
+```
+
+Automatic threshold sweep:
+
+```bash
+taskset -c 0-7 env OMP_DYNAMIC=FALSE OMP_PROC_BIND=FALSE OMP_PLACES=cores \
+  build-bench/benchmarks/pernix-bench --pernix-suite=full --pernix-bits=12 \
+  --pernix-blocks=64 --pernix-sizes=1024,4096,16384,65536,262144,1048576 \
+  --pernix-threads=1,2,4,8 --pernix-openmp-mode=auto \
+  --pernix-min-bytes-per-thread=16384 --benchmark_min_time=0.01s \
+  --benchmark_repetitions=3 --benchmark_filter='.*api.*' \
+  --benchmark_out=/tmp/pernix-scaling-auto.json --benchmark_out_format=json
+```
+
+Forced scaling uses the same command with `--pernix-openmp-mode=forced`. For large strong-scaling batches, use sizes `4194304,16777216,67108864,268435456`, filter `cpu/(scalar|x86-avx2|x86-bmi2)/(compress|decompress)/api/.*`, and compare sequential with `--pernix-threads=1,2,4,8`. Use `OMP_PROC_BIND=close OMP_PLACES=cores` when measuring pinned worker placement; the runner records both OpenMP processor count and main-thread affinity.
+
+Direct versus explicit sequential execution uses `--pernix-sequential-policy=explicit` and `--benchmark_filter='.*sequential.*'`; omit that option for the direct default. JSON paths are selected with `--benchmark_out` and `--benchmark_out_format=json`.
+
+### Slurm
+
+Build on a login node or approved build job, then submit from the target cluster with an allocation, for example:
+
+```bash
+sbatch --cpus-per-task=8 --export=ALL,PERNIX_OMP_MODE=auto \
+  benchmarks/slurm/benchmark.sbatch
+```
+
+The script binds execution to the allocation, disables dynamic OpenMP teams, and writes JSON results under the configured output directory. Slurm execution was documented but not submitted from this VM.

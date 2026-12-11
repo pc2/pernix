@@ -201,6 +201,94 @@ constexpr u32 cpu_feature_mask(const CpuFeatures& features) noexcept {
     return mask;
 }
 
+enum class StageBackend : u8 {
+    Scalar,
+    X86Bmi2,
+};
+
+enum StageOperation : u8 {
+    StageQuantization   = 1U << 0U,
+    StageDequantization = 1U << 1U,
+    StagePacking        = 1U << 2U,
+    StageUnpacking      = 1U << 3U,
+};
+
+enum StageValueRepresentation : u8 {
+    StageFloat32 = 1U << 0U,
+    StageFloat64 = 1U << 1U,
+    StageSignedI32 = 1U << 2U,
+    StageRawU32 = 1U << 3U,
+    StagePackedBytes = 1U << 4U,
+};
+
+struct StageCapabilities {
+    u8 min_bit_width;
+    u8 max_bit_width;
+    u16 block_size_mask;
+    u8 operations;
+    u8 value_representations;
+    bool batch;
+    bool thread_safe;
+};
+
+struct StageBackendDescriptor {
+    StageBackend backend;
+    std::string_view name;
+    u32 required_cpu_features;
+    bool compiled;
+    StageCapabilities capabilities;
+};
+
+inline constexpr u8 kScalarStageOperations = StageQuantization | StageDequantization | StagePacking | StageUnpacking;
+inline constexpr u8 kScalarStageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32 | StagePackedBytes;
+inline constexpr u8 kBmi2StageOperations = StagePacking | StageUnpacking;
+inline constexpr u8 kBmi2StageValues = StageSignedI32 | StageRawU32 | StagePackedBytes;
+
+inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
+    {StageBackend::Scalar, "scalar", 0U, true,
+     {1, 32, kSupportedBlockSizeMask, kScalarStageOperations, kScalarStageValues, true, true}},
+#if defined(PERNIX_BUILD_X86_BMI2_STAGES)
+    {StageBackend::X86Bmi2, "x86-bmi2", CpuBmi2, true,
+     {1, 32, kSupportedBlockSizeMask, kBmi2StageOperations, kBmi2StageValues, true, true}},
+#else
+    {StageBackend::X86Bmi2, "x86-bmi2", CpuBmi2, false,
+     {1, 32, kSupportedBlockSizeMask, kBmi2StageOperations, kBmi2StageValues, true, true}},
+#endif
+};
+
+constexpr const StageBackendDescriptor* find_stage_backend(const StageBackend backend) noexcept {
+    for (const auto& descriptor : kStageBackendDescriptors) {
+        if (descriptor.backend == backend) {
+            return &descriptor;
+        }
+    }
+    return nullptr;
+}
+
+constexpr bool supports_stage_operation(const StageBackendDescriptor& descriptor, const StageOperation operation,
+                                        const u8 bit_width, const u32 block_size, const u8 value_representation,
+                                        const bool batch = false, const bool parallel = false) noexcept {
+    if (!descriptor.compiled || bit_width < descriptor.capabilities.min_bit_width ||
+        bit_width > descriptor.capabilities.max_bit_width ||
+        (descriptor.capabilities.block_size_mask & block_size_bit(block_size)) == 0 ||
+        (descriptor.capabilities.operations & static_cast<u8>(operation)) == 0 ||
+        (descriptor.capabilities.value_representations & value_representation) != value_representation ||
+        (batch && !descriptor.capabilities.batch) || (parallel && !descriptor.capabilities.thread_safe)) {
+        return false;
+    }
+    return true;
+}
+
+constexpr bool stage_runtime_supported(const StageBackendDescriptor& descriptor, const CpuFeatures& features) noexcept {
+    const u32 detected = cpu_feature_mask(features);
+    return descriptor.compiled && (detected & descriptor.required_cpu_features) == descriptor.required_cpu_features;
+}
+
+inline bool stage_backend_available(const StageBackend backend) noexcept {
+    const auto* descriptor = find_stage_backend(backend);
+    return descriptor != nullptr && stage_runtime_supported(*descriptor, get_cached_cpu_features());
+}
+
 constexpr bool is_known_backend(const Backend backend) noexcept {
     switch (backend) {
         case Backend::Auto:

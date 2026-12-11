@@ -145,60 +145,60 @@ pernix_status dequantize_parallel_api(const std::span<const IntegerT> input, con
     return Dequantizer<backend::Scalar, Bits, FloatT>::template dequantize<IntegerT>(input, scale, output, policy, report);
 }
 
-template <unsigned Bits, usize BlockBytes, typename IntegerT>
+template <typename BackendTag, unsigned Bits, usize BlockBytes, typename IntegerT>
 pernix_status pack_kernel(const std::span<const IntegerT> input, const std::span<u8> output) {
-    detail::backend_implementation<backend::Scalar>::template pack_unchecked<Bits, BlockBytes>(input, output);
+    detail::backend_implementation<BackendTag>::template pack_unchecked<Bits, BlockBytes>(input, output);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, usize BlockBytes, typename IntegerT>
+template <typename BackendTag, unsigned Bits, usize BlockBytes, typename IntegerT>
 pernix_status pack_api(const std::span<const IntegerT> input, const std::span<u8> output) {
-    return Packer<backend::Scalar, Bits, BlockBytes, IntegerT>::pack(input, output);
+    return Packer<BackendTag, Bits, BlockBytes, IntegerT>::pack(input, output);
 }
 
-template <unsigned Bits, usize BlockBytes, typename IntegerT>
+template <typename BackendTag, unsigned Bits, usize BlockBytes, typename IntegerT>
 pernix_status pack_blocks_kernel(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks) {
-    detail::backend_implementation<backend::Scalar>::template pack_blocks_unchecked<Bits, BlockBytes>(input, output, blocks);
+    detail::backend_implementation<BackendTag>::template pack_blocks_unchecked<Bits, BlockBytes>(input, output, blocks);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, usize BlockBytes, typename IntegerT>
+template <typename BackendTag, unsigned Bits, usize BlockBytes, typename IntegerT>
 pernix_status pack_blocks_api(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks) {
-    return Packer<backend::Scalar, Bits, BlockBytes, IntegerT>::pack_blocks(input, output, blocks);
+    return Packer<BackendTag, Bits, BlockBytes, IntegerT>::pack_blocks(input, output, blocks);
 }
 
-template <unsigned Bits, usize BlockBytes, typename IntegerT, typename Policy>
+template <typename BackendTag, unsigned Bits, usize BlockBytes, typename IntegerT, typename Policy>
 pernix_status pack_parallel_api(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks,
                                 const Policy policy, execution::Report* report) {
-    return Packer<backend::Scalar, Bits, BlockBytes, IntegerT>::pack_blocks(input, output, blocks, policy, report);
+    return Packer<BackendTag, Bits, BlockBytes, IntegerT>::pack_blocks(input, output, blocks, policy, report);
 }
 
-template <unsigned Bits, usize BlockBytes>
+template <typename BackendTag, unsigned Bits, usize BlockBytes>
 pernix_status unpack_kernel(const std::span<const u8> input, const std::span<detail::RawPackedValue> output) {
-    detail::backend_implementation<backend::Scalar>::template unpack_unchecked<Bits, BlockBytes>(input, output);
+    detail::backend_implementation<BackendTag>::template unpack_unchecked<Bits, BlockBytes>(input, output);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, usize BlockBytes>
+template <typename BackendTag, unsigned Bits, usize BlockBytes>
 pernix_status unpack_api(const std::span<const u8> input, const std::span<detail::RawPackedValue> output) {
-    return Unpacker<backend::Scalar, Bits, BlockBytes>::unpack(input, output);
+    return Unpacker<BackendTag, Bits, BlockBytes>::unpack(input, output);
 }
 
-template <unsigned Bits, usize BlockBytes>
+template <typename BackendTag, unsigned Bits, usize BlockBytes>
 pernix_status unpack_blocks_kernel(const std::span<const u8> input, const std::span<detail::RawPackedValue> output, const u32 blocks) {
-    detail::backend_implementation<backend::Scalar>::template unpack_blocks_unchecked<Bits, BlockBytes>(input, output, blocks);
+    detail::backend_implementation<BackendTag>::template unpack_blocks_unchecked<Bits, BlockBytes>(input, output, blocks);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, usize BlockBytes>
+template <typename BackendTag, unsigned Bits, usize BlockBytes>
 pernix_status unpack_blocks_api(const std::span<const u8> input, const std::span<detail::RawPackedValue> output, const u32 blocks) {
-    return Unpacker<backend::Scalar, Bits, BlockBytes>::unpack_blocks(input, output, blocks);
+    return Unpacker<BackendTag, Bits, BlockBytes>::unpack_blocks(input, output, blocks);
 }
 
-template <unsigned Bits, usize BlockBytes, typename Policy>
+template <typename BackendTag, unsigned Bits, usize BlockBytes, typename Policy>
 pernix_status unpack_parallel_api(const std::span<const u8> input, const std::span<detail::RawPackedValue> output, const u32 blocks,
                                   const Policy policy, execution::Report* report) {
-    return Unpacker<backend::Scalar, Bits, BlockBytes>::unpack_blocks(input, output, blocks, policy, report);
+    return Unpacker<BackendTag, Bits, BlockBytes>::unpack_blocks(input, output, blocks, policy, report);
 }
 
 template <typename FloatT, std::size_t... Indices>
@@ -235,70 +235,73 @@ const DequantizeStages<FloatT>* select_dequantize(const u8 bit_width) noexcept {
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
-template <typename IntegerT, usize BlockBytes, std::size_t... Indices>
+template <typename BackendTag, typename IntegerT, usize BlockBytes, std::size_t... Indices>
 constexpr auto make_pack_table(std::index_sequence<Indices...>) {
     return std::array<PackStages<IntegerT>, sizeof...(Indices)>{
-        PackStages<IntegerT>{&pack_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_api<static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_blocks_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_blocks_api<static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT, execution::OpenMP>,
-                             &pack_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT, execution::Sequential>}...};
+        PackStages<IntegerT>{&pack_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
+                             &pack_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
+                             &pack_blocks_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
+                             &pack_blocks_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
+                             &pack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT,
+                                                execution::OpenMP>,
+                             &pack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT,
+                                                execution::Sequential>}...};
 }
 
-template <typename IntegerT, usize BlockBytes>
+template <typename BackendTag, typename IntegerT, usize BlockBytes>
 const PackStages<IntegerT>* select_pack_width(const u8 bit_width) noexcept {
-    static constexpr auto table = make_pack_table<IntegerT, BlockBytes>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_pack_table<BackendTag, IntegerT, BlockBytes>(std::make_index_sequence<32>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
-template <usize BlockBytes, std::size_t... Indices>
+template <typename BackendTag, usize BlockBytes, std::size_t... Indices>
 constexpr auto make_unpack_table(std::index_sequence<Indices...>) {
     return std::array<UnpackStages, sizeof...(Indices)>{
-        UnpackStages{&unpack_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_api<static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_blocks_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_blocks_api<static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, execution::OpenMP>,
-                     &unpack_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, execution::Sequential>}...};
+        UnpackStages{&unpack_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
+                     &unpack_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
+                     &unpack_blocks_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
+                     &unpack_blocks_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
+                     &unpack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, execution::OpenMP>,
+                     &unpack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, execution::Sequential>}...};
 }
 
-template <usize BlockBytes>
+template <typename BackendTag, usize BlockBytes>
 const UnpackStages* select_unpack_width(const u8 bit_width) noexcept {
-    static constexpr auto table = make_unpack_table<BlockBytes>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_unpack_table<BackendTag, BlockBytes>(std::make_index_sequence<32>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
-template <typename IntegerT>
+template <typename BackendTag, typename IntegerT>
 const PackStages<IntegerT>* select_pack(const u8 bit_width, const u32 block_bytes) noexcept {
     switch (block_bytes) {
         case 64:
-            return select_pack_width<IntegerT, 64>(bit_width);
+            return select_pack_width<BackendTag, IntegerT, 64>(bit_width);
         case 128:
-            return select_pack_width<IntegerT, 128>(bit_width);
+            return select_pack_width<BackendTag, IntegerT, 128>(bit_width);
         case 256:
-            return select_pack_width<IntegerT, 256>(bit_width);
+            return select_pack_width<BackendTag, IntegerT, 256>(bit_width);
         case 512:
-            return select_pack_width<IntegerT, 512>(bit_width);
+            return select_pack_width<BackendTag, IntegerT, 512>(bit_width);
         case 1024:
-            return select_pack_width<IntegerT, 1024>(bit_width);
+            return select_pack_width<BackendTag, IntegerT, 1024>(bit_width);
         default:
             return nullptr;
     }
 }
 
+template <typename BackendTag>
 inline const UnpackStages* select_unpack(const u8 bit_width, const u32 block_bytes) noexcept {
     switch (block_bytes) {
         case 64:
-            return select_unpack_width<64>(bit_width);
+            return select_unpack_width<BackendTag, 64>(bit_width);
         case 128:
-            return select_unpack_width<128>(bit_width);
+            return select_unpack_width<BackendTag, 128>(bit_width);
         case 256:
-            return select_unpack_width<256>(bit_width);
+            return select_unpack_width<BackendTag, 256>(bit_width);
         case 512:
-            return select_unpack_width<512>(bit_width);
+            return select_unpack_width<BackendTag, 512>(bit_width);
         case 1024:
-            return select_unpack_width<1024>(bit_width);
+            return select_unpack_width<BackendTag, 1024>(bit_width);
         default:
             return nullptr;
     }

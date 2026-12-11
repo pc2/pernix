@@ -175,6 +175,8 @@ public:
         if (status != PERNIX_STATUS_OK || !detail::is_valid_scale(inverse_scale)) {
             return status != PERNIX_STATUS_OK ? status : PERNIX_STATUS_INVALID_ARGUMENT;
         }
+        if (!detail::backend_available<QuantBackendTag>() || !detail::backend_available<PackBackendTag>())
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
 
         alignas(64) std::array<detail::SignedQuantizedValue, Layout::values> quantized{};
         for (u32 block = 0; block < blocks; ++block) {
@@ -204,6 +206,8 @@ public:
         const usize bytes = static_cast<usize>(blocks) * Layout::bytes;
         if (!detail::is_valid_scale(inverse_scale) || detail::spans_overlap(input.first(values), output.first(bytes)))
             return PERNIX_STATUS_INVALID_ARGUMENT;
+        if (!detail::backend_available<QuantBackendTag>() || !detail::backend_available<PackBackendTag>())
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         if constexpr (execution::is_openmp_policy_v<Policy>) {
             if constexpr (!detail::stage_parallel_safe<QuantizePolicy>() || !detail::stage_parallel_safe<PackPolicy>())
                 return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
@@ -250,6 +254,8 @@ public:
         if (status != PERNIX_STATUS_OK || !detail::is_valid_scale(scale)) {
             return status != PERNIX_STATUS_OK ? status : PERNIX_STATUS_INVALID_ARGUMENT;
         }
+        if (!detail::backend_available<UnpackBackendTag>() || !detail::backend_available<DequantBackendTag>())
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
 
         alignas(64) std::array<detail::RawPackedValue, Layout::values> unpacked{};
         for (u32 block = 0; block < blocks; ++block) {
@@ -279,6 +285,8 @@ public:
         const usize bytes = static_cast<usize>(blocks) * Layout::bytes;
         if (!detail::is_valid_scale(scale) || detail::spans_overlap(input.first(bytes), output.first(values)))
             return PERNIX_STATUS_INVALID_ARGUMENT;
+        if (!detail::backend_available<UnpackBackendTag>() || !detail::backend_available<DequantBackendTag>())
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         if constexpr (execution::is_openmp_policy_v<Policy>) {
             if constexpr (!detail::stage_parallel_safe<UnpackPolicy>() || !detail::stage_parallel_safe<DequantizePolicy>())
                 return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;

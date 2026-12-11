@@ -38,6 +38,7 @@ struct BenchmarkCase {
     bool force_parallel = true;
     std::size_t min_bytes_per_thread = 16384;
     bool explicit_sequential = false;
+    const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend = nullptr;
 };
 
 template <typename FloatT>
@@ -48,7 +49,13 @@ std::optional<validation::Workload> case_workload(const BenchmarkCase& benchmark
 }
 
 inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
-    std::string name = "cpu/" + std::string(benchmark_case.backend->name) + "/" +
+    std::string backend_name = benchmark_case.backend == nullptr ? "unknown" : std::string(benchmark_case.backend->name);
+    if (benchmark_case.stage_backend != nullptr) {
+        backend_name = std::string(benchmark_case.stage_backend->name);
+        if (benchmark_case.operation == validation::Operation::Compress || benchmark_case.operation == validation::Operation::Decompress)
+            backend_name = "scalar+" + backend_name;
+    }
+    std::string name = "cpu/" + backend_name + "/" +
                        std::string(validation::operation_name(benchmark_case.operation)) + "/" +
                        std::string(measurement_mode_name(benchmark_case.measurement_mode));
     if (validation::uses_float_values(benchmark_case.operation)) {

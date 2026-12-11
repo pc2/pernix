@@ -123,6 +123,15 @@ The stage methods operate on spans and support complete batches where the operat
 staged pipeline selects quantization, packing, unpacking, and dequantization policies independently at compile time;
 the standard `Compressor` and `Decompressor` remain the fused scalar path.
 
+On x86-64 builds with `-Dx86_bmi2=enabled` (or `auto` when the compiler supports it), `pernix::backend::BMI2` is also
+available as an independent tag for `Packer` and `Unpacker`. This stage implementation is compiled with BMI2 only and
+does not require AVX2. A mixed pipeline can keep quantization and dequantization scalar while selecting BMI2 for packing
+and unpacking. It covers widths 1–32 and block sizes 64, 128, 256, 512, and 1024 bytes, with single-block and batch
+operations. The policy overloads support sequential or OpenMP batch execution. PEXT/PDEP throughput varies across x86
+microarchitectures, so use the registered pack/unpack benchmarks before choosing it over scalar stages. The existing
+`pernix::Backend::X86Bmi2` dispatcher backend remains the fused codec implementation and still requires both AVX2 and
+BMI2.
+
 ## Execution policies
 
 Existing calls remain sequential. `pernix::execution::Sequential` explicitly selects the same execution strategy;
@@ -266,6 +275,10 @@ sequential `std::for_each_n` by default. Defining
 that execution policy; Meson does not set this macro. This legacy backend is separate from the explicit sequential and
 OpenMP execution policies documented above.
 
+The independent BMI2 packing/unpacking stage is listed in the C++ stage registry, not as a fused dispatcher backend.
+Its capability requirement is BMI2 alone. The older `PERNIX_BACKEND_X86_BMI2` enum continues to identify the fused
+AVX2+BMI2 codec.
+
 ## C++ Example
 
 ```cpp
@@ -355,6 +368,63 @@ int main(void) {
 }
 ```
 
+## Independent BMI2 stages and mixed pipelines
+
+The independent stage API keeps packing and unpacking separate from quantization. It accepts signed quantized values or
+raw unsigned values for packing, and produces raw unsigned values when unpacking. Calls return
+`PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION` when the library was built without the BMI2 stage or the current CPU lacks
+BMI2.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <array>
+
+int main() {
+    constexpr unsigned bits = 12;
+    constexpr usize block_bytes = 64;
+    using Layout = pernix::detail::BlockLayout<bits, block_bytes>;
+    using SignedPacker = pernix::Packer<pernix::backend::BMI2, bits, block_bytes,
+                                        pernix::detail::SignedQuantizedValue>;
+    using RawPacker = pernix::Packer<pernix::backend::BMI2, bits, block_bytes,
+                                     pernix::detail::RawPackedValue>;
+    using Unpacker = pernix::Unpacker<pernix::backend::BMI2, bits, block_bytes>;
+
+    std::array<pernix::detail::SignedQuantizedValue, Layout::values> signed_values{};
+    std::array<pernix::detail::RawPackedValue, Layout::values> raw_values{};
+    std::array<u8, Layout::bytes> signed_bytes{};
+    std::array<u8, Layout::bytes> raw_bytes{};
+    std::array<pernix::detail::RawPackedValue, Layout::values> unpacked{};
+    for (usize i = 0; i < Layout::values; ++i) {
+        signed_values[i] = static_cast<i32>(i % 31) - 15;
+        raw_values[i] = static_cast<u32>(i) & pernix::detail::bit_mask<bits>();
+    }
+
+    if (SignedPacker::pack(signed_values, signed_bytes) != PERNIX_STATUS_OK ||
+        RawPacker::pack(raw_values, raw_bytes) != PERNIX_STATUS_OK ||
+        Unpacker::unpack(raw_bytes, unpacked) != PERNIX_STATUS_OK) {
+        return 1;
+    }
+
+    using MixedPipeline = pernix::Pipeline<
+        pernix::backend::Scalar, bits, block_bytes, float,
+        pernix::backend::Scalar, pernix::backend::BMI2,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+        pernix::backend::BMI2, pernix::backend::Scalar,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy>;
+    std::array<float, Layout::values> samples{};
+    std::array<float, Layout::values> restored{};
+    std::array<u8, Layout::bytes> compressed{};
+    for (usize i = 0; i < samples.size(); ++i) {
+        samples[i] = (static_cast<float>(static_cast<int>(i % 31) - 15)) / 8.0F;
+    }
+    if (MixedPipeline::StagedCompressor::compress(samples, 4.0F, compressed) != PERNIX_STATUS_OK ||
+        MixedPipeline::StagedDecompressor::decompress(compressed, 0.25F, restored, true) != PERNIX_STATUS_OK) {
+        return 2;
+    }
+}
+```
+
 Complete examples are in `examples/cpp`, `examples/c`, and `examples/fortran`.
 
 ## Fortran
@@ -402,6 +472,9 @@ meson setup build-fallback -Dx86_64=disabled -Darm64=disabled
 
 # Pick or require individual architecture backends
 meson setup build-isa -Dx86_avx2=enabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=disabled
+
+# Build the independent BMI2 packing/unpacking stage without AVX2 kernels
+meson setup build-bmi2-stages -Dx86_avx2=disabled -Dx86_bmi2=enabled
 
 # Optional Fortran binding, tests, and example
 meson setup build-fortran -Dfortran=enabled -Dtests=enabled -Dexamples=true

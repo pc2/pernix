@@ -59,15 +59,23 @@ inline CpuFeatures detect_cpu_features_uncached() {
 
     const bool osxsave = (regs[2] & (1 << 27)) != 0;
     const bool avx     = (regs[2] & (1 << 28)) != 0;
-    if (!osxsave || !avx) {
-        return features;
+    u64 xcr0 = 0;
+    if (osxsave && avx) {
+        xcr0 = xgetbv(0);
     }
-
-    const u64 xcr0         = xgetbv(0);
     const bool xmm_enabled = (xcr0 & 0x2) != 0;
     const bool ymm_enabled = (xcr0 & 0x4) != 0;
     const bool zmm_enabled = (xcr0 & 0x20) != 0 && (xcr0 & 0x40) != 0 && (xcr0 & 0x80) != 0;
-    if (!xmm_enabled || !ymm_enabled) {
+    const bool avx_state_enabled = osxsave && avx && xmm_enabled && ymm_enabled;
+
+    int max_regs[4]{};
+#if defined(_MSC_VER)
+    __cpuidex(max_regs, 0, 0);
+#else
+    __cpuid_count(0, 0, max_regs[0], max_regs[1], max_regs[2], max_regs[3]);
+#endif
+    const unsigned int max_basic_leaf = static_cast<unsigned int>(max_regs[0]);
+    if (max_basic_leaf < 7U) {
         return features;
     }
 
@@ -77,9 +85,9 @@ inline CpuFeatures detect_cpu_features_uncached() {
     __cpuid_count(7, 0, regs[0], regs[1], regs[2], regs[3]);
 #endif
 
-    features.avx2 = (regs[1] & (1 << 5)) != 0;
+    features.avx2 = avx_state_enabled && (regs[1] & (1 << 5)) != 0;
     features.bmi2 = (regs[1] & (1 << 8)) != 0;
-    if (zmm_enabled) {
+    if (avx_state_enabled && zmm_enabled) {
         features.avx512f    = (regs[1] & (1 << 16)) != 0;
         features.avx512dq   = (regs[1] & (1 << 29)) != 0;
         features.avx512bw   = (regs[1] & (1 << 30)) != 0;

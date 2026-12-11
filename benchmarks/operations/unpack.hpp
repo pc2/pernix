@@ -18,7 +18,9 @@
 namespace pernix::benchmarks {
 inline void run_unpack(benchmark::State& state, const BenchmarkCase benchmark_case) {
     const auto workload = case_workload<detail::RawPackedValue>(benchmark_case);
-    const auto* stages  = stage_support::select_unpack(benchmark_case.bit_width, benchmark_case.block_bytes);
+    const auto* stages = benchmark_case.stage_backend == nullptr
+                             ? stage_support::select_unpack<backend::Scalar>(benchmark_case.bit_width, benchmark_case.block_bytes)
+                             : stage_support::select_unpack<backend::BMI2>(benchmark_case.bit_width, benchmark_case.block_bytes);
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {
         state.SkipWithError("invalid unpacking benchmark workload");
         return;

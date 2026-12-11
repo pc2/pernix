@@ -21,7 +21,9 @@ template <typename IntegerT>
 void run_pack(benchmark::State& state, const BenchmarkCase benchmark_case) {
     static_assert(std::is_same_v<IntegerT, detail::SignedQuantizedValue> || std::is_same_v<IntegerT, detail::RawPackedValue>);
     const auto workload = case_workload<IntegerT>(benchmark_case);
-    const auto* stages  = stage_support::select_pack<IntegerT>(benchmark_case.bit_width, benchmark_case.block_bytes);
+    const auto* stages = benchmark_case.stage_backend == nullptr
+                             ? stage_support::select_pack<backend::Scalar, IntegerT>(benchmark_case.bit_width, benchmark_case.block_bytes)
+                             : stage_support::select_pack<backend::BMI2, IntegerT>(benchmark_case.bit_width, benchmark_case.block_bytes);
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {
         state.SkipWithError("invalid packing benchmark workload");
         return;

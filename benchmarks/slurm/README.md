@@ -26,6 +26,8 @@ Configure a run through environment variables:
 | `PERNIX_SUITE` | `standard` | `smoke`, `standard`, `full`, `scaling`, or `latency` |
 | `PERNIX_EXECUTION` | `sequential` | `sequential`, `openmp`, or `both` |
 | `PERNIX_OMP_THREADS` | `SLURM_CPUS_PER_TASK` | OpenMP team request; cannot exceed the allocation |
+| `PERNIX_OMP_MODE` | `forced` | `forced` preserves historical OpenMP cases; `auto` enables the production threshold |
+| `PERNIX_MIN_BYTES_PER_THREAD` | `16384` | Logical work threshold per worker for automatic execution |
 | `PERNIX_BENCH_FILTER` | Based on execution mode | Google Benchmark regular expression |
 | `PERNIX_MIN_TIME` | `1s` | Google Benchmark minimum duration in seconds; use the `s` suffix |
 | `PERNIX_REPETITIONS` | `5` | Repetitions per benchmark case |
@@ -39,6 +41,9 @@ PERNIX_EXECUTION=openmp PERNIX_SUITE=scaling PERNIX_OMP_THREADS=16 \
   PERNIX_MIN_TIME=2s sbatch --cpus-per-task=16 benchmarks/slurm/benchmark.sbatch
 
 PERNIX_EXECUTION=both PERNIX_SUITE=standard PERNIX_BENCH_FILTER='.*bits:12.*' \
+  sbatch --cpus-per-task=8 benchmarks/slurm/benchmark.sbatch
+
+PERNIX_EXECUTION=openmp PERNIX_OMP_MODE=auto PERNIX_MIN_BYTES_PER_THREAD=16384 \
   sbatch --cpus-per-task=8 benchmarks/slurm/benchmark.sbatch
 ```
 

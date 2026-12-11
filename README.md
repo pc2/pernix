@@ -123,6 +123,78 @@ The stage methods operate on spans and support complete batches where the operat
 staged pipeline selects quantization, packing, unpacking, and dequantization policies independently at compile time;
 the standard `Compressor` and `Decompressor` remain the fused scalar path.
 
+## Execution policies
+
+Existing calls remain sequential. `pernix::execution::Sequential` explicitly selects the same execution strategy;
+`pernix::execution::OpenMP` selects optional production parallel execution. Configure the Meson build with
+`-Dopenmp=enabled`, `disabled`, or `auto`. OpenMP is a production library dependency when enabled and does not require
+benchmarks or tests. Explicit OpenMP requests return `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION` if it is unavailable;
+`pernix::execution::openmp_available()` reports the library or header-only configuration.
+
+The following example uses 16 independent blocks. All calls return a status, which a real application should check.
+
+```cpp
+using Scalar = pernix::backend::Scalar;
+using Codec = pernix::Pipeline<Scalar, 12, 64, float>;
+constexpr std::size_t per_block = 64 * 8 / 12;
+constexpr u32 blocks = 16;
+std::array<float, per_block * blocks> input{}, output{};
+std::array<i32, per_block * blocks> quantized{};
+std::array<u32, per_block * blocks> raw{};
+std::array<u8, 64 * blocks> packed{};
+pernix::execution::OpenMP policy{.threads = 4};
+pernix::execution::Report report;
+
+pernix::Quantizer<Scalar, 12, float>::quantize(input, 16.0f, quantized, policy, &report);
+pernix::Packer<Scalar, 12, 64, i32>::pack_blocks(quantized, packed, blocks, policy, &report);
+pernix::Unpacker<Scalar, 12, 64>::unpack_blocks(packed, raw, blocks, policy, &report);
+pernix::Dequantizer<Scalar, 12, float>::dequantize<i32>(quantized, 0.0625f, output, policy, &report);
+Codec::FusedCompressor::compress_blocks(input, 16.0f, packed, blocks, policy, &report);
+Codec::FusedDecompressor::decompress_blocks(packed, 0.0625f, output, blocks, true, policy, &report);
+Codec::StagedCompressor::compress_blocks(input, 16.0f, packed, blocks, policy, &report);
+Codec::StagedDecompressor::decompress_blocks(packed, 0.0625f, output, blocks, true, policy, &report);
+```
+
+`threads=0` uses the OpenMP runtime default; positive values request a team size. Requests are bounded by the runtime
+thread limit, processors available to OpenMP, and independent work units. `Report` records the request, actual team size,
+effective policy, and fallback reason. The default threshold is 16 KiB of estimated logical work per worker; set
+`min_bytes_per_thread` to change it, or set `force_parallel=true` to measure the OpenMP path even for small work. A call
+inside an existing OpenMP region executes its assigned workload sequentially, including when forced. The library does
+not change OpenMP global settings. `OMP_NUM_THREADS`, `OMP_PROC_BIND`, `OMP_PLACES`, `OMP_THREAD_LIMIT`, and
+`OMP_DYNAMIC` remain under the caller's control.
+
+Parallel operations require nonoverlapping input and output buffers and validate the whole workload before launching
+workers. Workers process contiguous complete blocks or value ranges; staged buffers are private. A worker error is
+reported using the lowest failing worker index, and output may be partially written. Worker exceptions are translated to
+status codes. The initiating thread's rounding mode is applied to workers and each worker's prior rounding mode is
+restored. Floating-point exception flags are not collected across the team; flags raised by work executed on the caller's
+own OpenMP thread may remain set in the caller. Independent callers may share a configured dispatcher when they use
+disjoint buffers and do not destroy or move it during calls.
+
+Compiled-library consumers use `pernix.pc`; static consumers should use `pkg-config --static`. A sequential header-only
+consumer uses `pernix-header-only.pc`. Explicit OpenMP header-only consumption uses `pernix-header-only-openmp.pc`, or
+defines `PERNIX_HEADER_ONLY_OPENMP` and supplies the compiler and linker OpenMP flags. The additive C batch functions
+`pernix_compress_blocks_f32_ex`, `pernix_compress_blocks_f64_ex`, and corresponding decompression functions accept a
+size-versioned `pernix_execution_options` and optional `pernix_execution_report`; the original C and Fortran calls remain
+sequential. The legacy stdpar backend remains available as a compatibility wrapper around shared scalar helpers.
+
+For example, after creating a C dispatcher, a batch can request forced OpenMP as follows:
+
+```c
+pernix_execution_options options = {
+    .struct_size = sizeof(options), .policy = PERNIX_EXECUTION_OPENMP,
+    .threads = 4, .flags = PERNIX_EXECUTION_FORCE_PARALLEL, .min_bytes_per_thread = 16384
+};
+pernix_execution_report report = {.struct_size = sizeof(report)};
+pernix_status status = pernix_compress_blocks_f32_ex(dispatcher, bits, block_bytes, input,
+                                                      inverse_scale, output, blocks, &options, &report);
+```
+
+Applications own and initialize their buffers and therefore control first-touch memory placement. Contiguous ranges
+improve locality but adjacent worker boundaries can still share cache lines when buffers are unaligned. A future backend
+provides native batch kernels, registers its operation and thread-safety capabilities, and maps its typed backend to the
+registered backend ID; stage policies used in a staged parallel pipeline must declare `thread_safe`.
+
 ## API Contracts
 
 All public compression and decompression calls return `pernix_status` (`pernix::Status` in C++).
@@ -187,11 +259,12 @@ the fallback backend for a portable compression/decompression round trip on ARM6
 x86 SIMD kernels are compiled with per-source ISA flags when enabled. Generic dispatch and fallback code are built for
 the
 baseline target. ARM decompression paths exist, but ARM compression is incomplete/stubbed. The stdpar fallback is
-disabled
-by default. When enabled, both the compiled library and the header-only target export stdpar dispatch. If TBB is
-available,
-stdpar uses standard parallel execution policies; otherwise it preserves the same 8-value grouping logic while executing
-sequentially.
+disabled by default. `-Dstdpar=enabled` exposes its legacy dispatch backend in the header-only target; the compiled
+library currently retains the public enum but does not register that backend. Its 8-value grouped implementation uses
+sequential `std::for_each_n` by default. Defining
+`PERNIX_STDPAR_USE_PARALLEL_POLICY` opts into `std::execution::par_unseq` when the selected standard library provides
+that execution policy; Meson does not set this macro. This legacy backend is separate from the explicit sequential and
+OpenMP execution policies documented above.
 
 ## C++ Example
 

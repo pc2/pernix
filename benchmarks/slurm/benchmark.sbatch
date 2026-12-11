@@ -20,6 +20,8 @@ fi
 suite="${PERNIX_SUITE:-standard}"
 execution="${PERNIX_EXECUTION:-sequential}"
 omp_threads="${PERNIX_OMP_THREADS:-$cpus_per_task}"
+omp_mode="${PERNIX_OMP_MODE:-forced}"
+min_bytes_per_thread="${PERNIX_MIN_BYTES_PER_THREAD:-16384}"
 min_time="${PERNIX_MIN_TIME:-1s}"
 repetitions="${PERNIX_REPETITIONS:-5}"
 cpu_bind="${PERNIX_CPU_BIND:-cores}"
@@ -43,6 +45,14 @@ if [[ ! "$repetitions" =~ ^[1-9][0-9]*$ ]]; then
   echo "PERNIX_REPETITIONS must be a positive integer" >&2
   exit 2
 fi
+if [[ "$omp_mode" != "forced" && "$omp_mode" != "auto" ]]; then
+  echo "PERNIX_OMP_MODE must be forced or auto" >&2
+  exit 2
+fi
+if [[ ! "$min_bytes_per_thread" =~ ^[0-9]+$ ]]; then
+  echo "PERNIX_MIN_BYTES_PER_THREAD must be a nonnegative integer" >&2
+  exit 2
+fi
 
 case "$execution" in
   openmp|both)
@@ -50,7 +60,8 @@ case "$execution" in
     export OMP_DYNAMIC=FALSE
     export OMP_PROC_BIND="${OMP_PROC_BIND:-close}"
     export OMP_PLACES="${OMP_PLACES:-cores}"
-    thread_args=("--pernix-threads=$omp_threads")
+    thread_args=("--pernix-threads=$omp_threads" "--pernix-openmp-mode=$omp_mode"
+                 "--pernix-min-bytes-per-thread=$min_bytes_per_thread")
     ;;
   sequential)
     thread_args=()

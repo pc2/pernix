@@ -126,7 +126,7 @@ jobs:
           CC: ccache gcc
           CXX: ccache g++
         run: >-
-          meson setup build-bmi2-stages --buildtype=release -Dtests=enabled -Dopenmp=enabled
+          meson setup build-bmi2-stages --buildtype=release -Dtests=enabled -Dbenchmarks=enabled -Dopenmp=enabled
           -Dx86_avx2=disabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=disabled -Darm64=disabled
 
       - name: Build BMI2 stages
@@ -134,6 +134,18 @@ jobs:
 
       - name: Test BMI2 stages
         run: meson test -C build-bmi2-stages --print-errorlogs
+
+      - name: Smoke BMI2 and mixed pipeline benchmarks when supported
+        run: |
+          if grep -qw bmi2 /proc/cpuinfo; then
+            build-bmi2-stages/benchmarks/pernix-bench --pernix-suite=full \
+              --pernix-bits=1,7,8,9,12,16,24,25,31,32 --pernix-blocks=64 \
+              --pernix-sizes=4096 --pernix-threads=1,2 \
+              --benchmark_filter='^cpu/(x86-bmi2/(pack|unpack)|scalar\+x86-bmi2/(compress|decompress))/kernel/.*' \
+              --benchmark_min_time=0.001s --benchmark_repetitions=1
+          else
+            echo "BMI2 benchmark smoke skipped: runner CPU has no BMI2 capability"
+          fi
 
   fallback-only:
     name: fallback-only release

@@ -172,6 +172,13 @@ inside an existing OpenMP region executes its assigned workload sequentially, in
 not change OpenMP global settings. `OMP_NUM_THREADS`, `OMP_PROC_BIND`, `OMP_PLACES`, `OMP_THREAD_LIMIT`, and
 `OMP_DYNAMIC` remain under the caller's control.
 
+The independent BMI2 packer and unpacker use these same policy overloads. For example,
+`pernix::Packer<pernix::backend::BMI2, 12, 64, i32>::pack_blocks(values, bytes, blocks, policy, &report)` and the
+corresponding `pernix::Unpacker<pernix::backend::BMI2, 12, 64>::unpack_blocks(...)` share the production sequential, forced OpenMP, and
+automatic small-workload fallback behavior. Mixed scalar/BMI2 pipelines inherit those policies without a BMI2-specific
+executor. When independent AVX2 quantization is added, its quantizer/dequantizer stage tags can be composed before or
+after the same BMI2 pack/unpack stages through `Pipeline`; the fused `X86Bmi2` dispatcher remains a separate codec.
+
 Parallel operations require nonoverlapping input and output buffers and validate the whole workload before launching
 workers. Workers process contiguous complete blocks or value ranges; staged buffers are private. A worker error is
 reported using the lowest failing worker index, and output may be partially written. Worker exceptions are translated to

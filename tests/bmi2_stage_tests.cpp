@@ -38,7 +38,13 @@ void verify_bmi2_pack_unpack_configuration() {
                 case 4: raw[index] = index % 2U == 0U ? 0xaaaaaaaaU : 0x55555555U; break;
                 case 5: raw[index] = walking_bit; break;
                 case 6: raw[index] = ~walking_bit; break;
-                default: raw[index] = static_cast<u32>(index * 0x9e3779b9U + Bits * 0x85ebca6bU + BlockBytes); break;
+                default: {
+                    u64 random = static_cast<u64>(index) + 0x9e3779b97f4a7c15ULL + Bits * 0x85ebca6bULL + BlockBytes;
+                    random = (random ^ (random >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+                    random = (random ^ (random >> 27U)) * 0x94d049bb133111ebULL;
+                    raw[index] = static_cast<u32>(random ^ (random >> 31U));
+                    break;
+                }
             }
             signed_values[index] = std::bit_cast<i32>(raw[index]);
         }

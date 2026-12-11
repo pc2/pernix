@@ -173,9 +173,9 @@ not change OpenMP global settings. `OMP_NUM_THREADS`, `OMP_PROC_BIND`, `OMP_PLAC
 `OMP_DYNAMIC` remain under the caller's control.
 
 The independent BMI2 packer and unpacker use these same policy overloads. For example,
-`pernix::Packer<pernix::backend::BMI2, 12, 64, i32>::pack_blocks(values, bytes, blocks, policy, &report)` and the
-corresponding `pernix::Unpacker<pernix::backend::BMI2, 12, 64>::unpack_blocks(...)` share the production sequential, forced OpenMP, and
-automatic small-workload fallback behavior. Mixed scalar/BMI2 pipelines inherit those policies without a BMI2-specific
+`pernix::Packer<pernix::backend::BMI2, 12, 64, i32>::pack_blocks(...)` and
+`pernix::Unpacker<pernix::backend::BMI2, 12, 64>::unpack_blocks(...)` share the production sequential, forced OpenMP,
+and automatic small-workload fallback behavior. Mixed scalar/BMI2 pipelines inherit those policies without a BMI2-specific
 executor. When independent AVX2 quantization is added, its quantizer/dequantizer stage tags can be composed before or
 after the same BMI2 pack/unpack stages through `Pipeline`; the fused `X86Bmi2` dispatcher remains a separate codec.
 

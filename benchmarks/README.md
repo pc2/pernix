@@ -183,8 +183,10 @@ instead of recording a successful case if a kernel status or correctness check f
 
 Default output uses Google Benchmark's console reporter. JSON context records PERNIX version, source commit and dirty
 state at Meson configuration time, compiler/build options, Google Benchmark version, compiled backends, target and
-runtime architecture, CPU model/features, affinity, core/cache/NUMA/memory details when available, OpenMP state, seed,
-distribution, and Slurm variables. Unavailable host data is recorded as `unavailable`. Keep results outside the source
+runtime architecture, CPU model/features, current main-thread affinity, OpenMP runtime processor count, core/cache/NUMA/memory
+details when available, OpenMP state, seed, distribution, and Slurm variables. With `OMP_PROC_BIND`, the initial thread
+may be bound to one place; the benchmark uses `omp_get_num_procs()` to validate worker requests and records the thread
+mask separately. Unavailable host data is recorded as `unavailable`. Keep results outside the source
 tree; a recommended layout is `benchmark-results/<timestamp>-<host>-<commit>/results.json`.
 
 ```bash

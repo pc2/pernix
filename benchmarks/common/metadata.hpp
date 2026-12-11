@@ -36,6 +36,7 @@ namespace pernix::benchmarks {
 struct HostMetadata {
     std::vector<int> allowed_cpu_ids;
     std::size_t available_logical_cpus = 1;
+    std::size_t openmp_processors = 0;
     std::string affinity               = "unavailable";
     std::string cpu_model              = "unavailable";
     std::string operating_system       = "unavailable";
@@ -162,6 +163,14 @@ inline HostMetadata collect_host_metadata() {
     }
 #endif
 
+#if defined(PERNIX_BENCHMARK_OPENMP)
+    const int openmp_processors = omp_get_num_procs();
+    if (openmp_processors > 0) {
+        metadata.openmp_processors = static_cast<std::size_t>(openmp_processors);
+        metadata.available_logical_cpus = std::max(metadata.available_logical_cpus, metadata.openmp_processors);
+    }
+#endif
+
     const auto& features = pernix::internal::get_cached_cpu_features();
     std::vector<std::string> feature_names;
     if (features.avx2)
@@ -214,7 +223,9 @@ inline void add_benchmark_metadata(const std::uint64_t seed, const validation::D
     add_context("operating_system", host.operating_system);
     add_context("cpu_model", host.cpu_model);
     add_context("available_logical_cpus", std::to_string(host.available_logical_cpus));
+    add_context("openmp_processors", std::to_string(host.openmp_processors));
     add_context("process_affinity", host.affinity);
+    add_context("main_thread_affinity", host.affinity);
     add_context("runtime_cpu_features", host.runtime_cpu_features);
     add_context("physical_core_count", host.physical_cores);
     add_context("numa_nodes", host.numa_nodes);

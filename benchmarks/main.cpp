@@ -19,8 +19,8 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // Capture the process allocation before the OpenMP runtime applies OMP_PROC_BIND
-    // to the initial thread and narrows its sched affinity to one place.
+    // Keep affinity and OpenMP processor count separate because OMP_PROC_BIND
+    // can narrow the initial thread's affinity mask.
     const auto host = pernix::benchmarks::collect_host_metadata();
 
 #if defined(PERNIX_BENCHMARK_OPENMP)

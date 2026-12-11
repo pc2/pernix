@@ -29,6 +29,7 @@ compiled_tests = executable(
     'direct_backend_tests.cpp',
     'scalar_patterns_tests.cpp',
     'execution_tests.cpp',
+    'execution_codec_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,
   dependencies: [pernix_dep, gtest_dep, validation_dep],
@@ -48,10 +49,37 @@ header_only_tests = executable(
 test('pernix-header-only-tests', header_only_tests, protocol: 'gtest', suite: ['unit', 'header-only'],
   env: ['PERNIX_TEST_REQUIRED_BACKENDS='], timeout: 180)
 
+header_execution_tests = executable(
+  'pernix-header-execution-tests', files('execution_tests.cpp'),
+  dependencies: [pernix_header_only_dep, gtest_dep], install: false,
+)
+test('pernix-header-execution-tests', header_execution_tests, protocol: 'gtest', suite: ['unit', 'header-only'])
+
+if openmp_enabled
+  header_openmp_tests = executable(
+    'pernix-header-openmp-tests', files('execution_tests.cpp'),
+    dependencies: [pernix_header_only_openmp_dep, gtest_dep], install: false,
+  )
+  test('pernix-header-openmp-tests', header_openmp_tests, protocol: 'gtest', suite: ['unit', 'header-only', 'openmp'])
+
+  mixed_sequential = static_library(
+    'pernix-mixed-sequential', files('mixed_execution_sequential.cpp'), dependencies: pernix_header_only_dep, install: false,
+  )
+  mixed_openmp = static_library(
+    'pernix-mixed-openmp', files('mixed_execution_openmp.cpp'), dependencies: pernix_header_only_openmp_dep, install: false,
+  )
+  mixed_execution = executable(
+    'pernix-mixed-execution', files('mixed_execution_main.cpp'), link_with: [mixed_sequential, mixed_openmp],
+    dependencies: openmp_dependencies, install: false,
+  )
+  test('pernix-mixed-execution', mixed_execution, suite: ['unit', 'header-only', 'openmp'])
+endif
+
 foreach c_api_test : [
   ['pernix-c-api-roundtrip', 'c_api_roundtrip.c'],
   ['pernix-c-api-validation', 'c_api_validation.c'],
   ['pernix-c-api-matrix', 'c_api_matrix.c'],
+  ['pernix-execution-c-api', 'execution_c_api.c'],
 ]
   test_exe = executable(
     c_api_test[0],

@@ -7,6 +7,7 @@
 #include <optional>
 
 #include <validation/operations.hpp>
+#include <pernix/detail/execution/partition.hpp>
 
 namespace pernix::validation {
 struct Workload {
@@ -102,20 +103,13 @@ inline std::optional<Workload> make_workload(const Operation operation, const un
     return workload;
 }
 
-struct BlockRange {
-    std::uint64_t first = 0;
-    std::uint64_t count = 0;
-};
+using BlockRange = pernix::detail::execution::Range;
 
-constexpr BlockRange partition_blocks(const std::uint64_t blocks, const std::uint64_t partitions, const std::uint64_t partition) noexcept {
-    if (partitions == 0 || partition >= partitions) {
-        return {};
-    }
-    const std::uint64_t base         = blocks / partitions;
-    const std::uint64_t remainder    = blocks % partitions;
-    const std::uint64_t extra_before = partition < remainder ? partition : remainder;
-    return {partition * base + extra_before, base + (partition < remainder ? 1U : 0U)};
+constexpr BlockRange partition_blocks(const std::uint64_t blocks, const std::uint64_t partitions,
+                                      const std::uint64_t partition) noexcept {
+    return pernix::detail::execution::partition(blocks, partitions, partition);
 }
+
 }  // namespace pernix::validation
 
 #endif  // PERNIX_VALIDATION_WORKLOAD_HPP

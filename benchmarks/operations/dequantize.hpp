@@ -75,7 +75,18 @@ void run_dequantize(benchmark::State& state, const BenchmarkCase benchmark_case)
     auto invoke_single = [&]() -> int {
         return operation(first_input, scale, first_output);
     };
-    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_range, output.data());
+    auto invoke_parallel_api = [&](auto policy, execution::Report* report) -> int {
+        if constexpr (std::is_same_v<IntegerT, detail::SignedQuantizedValue>) {
+            if constexpr (std::is_same_v<decltype(policy), execution::OpenMP>)
+                return stages->signed_parallel_api(input.span(), scale, output.span(), policy, report);
+            else return stages->signed_sequential_api(input.span(), scale, output.span(), policy, report);
+        } else {
+            if constexpr (std::is_same_v<decltype(policy), execution::OpenMP>)
+                return stages->unsigned_parallel_api(input.span(), scale, output.span(), policy, report);
+            else return stages->unsigned_sequential_api(input.span(), scale, output.span(), policy, report);
+        }
+    };
+    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_range, invoke_parallel_api, output.data());
 }
 }  // namespace pernix::benchmarks
 

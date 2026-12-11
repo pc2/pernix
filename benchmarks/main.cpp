@@ -35,6 +35,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "PERNIX benchmark argument error: the latency suite measures single-block calls and has no OpenMP cases\n");
         return 2;
     }
+    if (options.custom_threads) {
+        for (const auto threads : options.openmp_thread_counts) {
+            if (threads > host.available_logical_cpus) {
+                std::fprintf(stderr, "PERNIX benchmark argument error: requested threads exceed the process CPU affinity\n");
+                return 2;
+            }
+        }
+    }
     pernix::benchmarks::configure_suite(options, openmp_enabled, host.available_logical_cpus);
 
     benchmark::Initialize(&argc, argv);

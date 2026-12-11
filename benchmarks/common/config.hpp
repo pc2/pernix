@@ -49,6 +49,10 @@ struct Options {
     bool both_float_types  = false;
     bool register_api_mode = false;
     bool register_openmp   = false;
+    bool automatic_openmp  = false;
+    bool openmp_single = false;
+    bool explicit_sequential = false;
+    std::size_t min_bytes_per_thread = 16384;
 };
 
 inline bool parse_unsigned(const std::string_view text, std::uint64_t& value) {
@@ -226,6 +230,24 @@ inline bool parse_custom_options(int& argc, char** argv, Options& options, std::
                 error = "invalid --pernix-threads; provide positive comma-separated thread counts";
                 return false;
             }
+        } else if (name == "sequential-policy") {
+            if (value == "explicit") options.explicit_sequential = true;
+            else if (value == "direct") options.explicit_sequential = false;
+            else { error = "invalid --pernix-sequential-policy; use direct or explicit"; return false; }
+        } else if (name == "openmp-single") {
+            if (value == "true") options.openmp_single = true;
+            else if (value == "false") options.openmp_single = false;
+            else { error = "invalid --pernix-openmp-single; use true or false"; return false; }
+        } else if (name == "openmp-mode") {
+            if (value == "auto") options.automatic_openmp = true;
+            else if (value == "forced") options.automatic_openmp = false;
+            else { error = "invalid --pernix-openmp-mode; use auto or forced"; return false; }
+        } else if (name == "min-bytes-per-thread") {
+            std::uint64_t parsed = 0;
+            if (!parse_unsigned(value, parsed) || parsed > std::numeric_limits<std::size_t>::max()) {
+                error = "invalid --pernix-min-bytes-per-thread"; return false;
+            }
+            options.min_bytes_per_thread = static_cast<std::size_t>(parsed);
         } else if (name == "distribution") {
             if (!validation::parse_distribution(value, options.distribution)) {
                 error =

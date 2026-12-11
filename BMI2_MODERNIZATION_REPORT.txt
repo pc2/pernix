@@ -1,0 +1,201 @@
+PERNIX Goal 05a: Independent BMI2 Packing and Unpacking
+=======================================================
+
+This report uses a .txt extension because the repository history is being kept free of non-README Markdown files. README files remain allowed. The local AGENTS.md records this rule and is ignored by Git.
+
+1. Branch consolidation and history cleanup
+-------------------------------------------
+
+The completed milestone tips were checked before implementation. The actual Goal 04 integration base was 94fe69060f659ff2293ac2dd4ede1e611075254c; this differs from the earlier reported 41d8adb reference in the goal instructions. The feature branch began at that verified Goal 04 tip.
+
+Original milestone targets:
+  Goal 01: c3b04b2213b4da1a6cb33c8e9b7c255ad8970d57
+  Goal 02: 567b31d0785b7f17ee3f782339155a216f1b995c
+  Goal 03: d2ee3b47f6130c01cdd7a252dfdc3963c660b1e7
+  Goal 04: 94fe69060f659ff2293ac2dd4ede1e611075254c
+
+The four local milestone tags were present and their signatures verified before the rewrite. Goals 01 and 02 did not contain the report and retain their original tag objects. Goals 03 and 04 were retargeted to the rewritten history and re-signed:
+  Goal 03: 6f33f9cde7d15cede75c6d5cfd2e0a797e823289
+  Goal 04: 86ec12cb06c25e98f0818768ef83df457ead1da5
+
+The local integration branch dev/modernization is at the cleaned Goal 04 target above. The feature branch remains available for review and has not been merged into dev/modernization or main. Earlier completed local milestone branches had already been removed after their tips were preserved by the tags.
+
+SCALAR_MODERNIZATION_REPORT.md was renamed to SCALAR_MODERNIZATION_REPORT.txt. The historical SCALAR_MODERNIZATION_REPORT.md path was removed from every affected commit. The user authorized rewriting local refs and force-pushing the cleaned history. The remote feat/scalar-modernization and feat/execution-policies refs were updated with explicit leases; feat/simd-bmi2 was created on origin. Clean origin branches, including main, were restored to and remain at their original tips. No remote tags or pull requests were created.
+
+The final implementation commit is 692bcb9023eb747a91d153c732627400ef1a0bd6 and has a verified SSH signature. A signed report commit follows it on feat/simd-bmi2. The root AGENTS.md is ignored through .git/info/exclude and is not part of any commit.
+
+The final reachable-history audit reports only these Markdown paths:
+  README.md
+  benchmarks/README.md
+  benchmarks/slurm/README.md
+  bindings/README.md
+  bindings/fortran/README.md
+
+2. Architecture
+----------------
+
+The new public typed stage tag is pernix::backend::BMI2. It implements Packer and Unpacker operations only. Packing accepts signed i32 quantized values and raw u32 values; unpacking returns raw u32 values. Quantization, dequantization, sign interpretation, and floating-point conversion remain in the existing scalar stages.
+
+The BMI2 stage is compiled in a separate static target with -mbmi2. The target does not receive -mavx2, -mavx512f, or -mavx512vbmi. Generic dispatch and typed public headers compile for the baseline target. Runtime stage availability checks BMI2 alone; the preserved fused X86Bmi2 codec still checks AVX2 and BMI2.
+
+The stage registry advertises widths 1–32, block sizes 64, 128, 256, 512, and 1024 bytes, signed and raw packing, raw unpacking, batches, and thread safety. The existing execution-policy implementation provides sequential and OpenMP batch calls. Mixed pipelines combine scalar quantization/dequantization with BMI2 packing/unpacking.
+
+The compiled BMI2 stage is not header-only. The installed package exports its stage-availability definition and link dependency without propagating BMI2 compiler flags to consumers. Header-only scalar behavior remains supported.
+
+3. Algorithm design and experiments
+------------------------------------
+
+For widths that benefit from bit grouping, each group places values in fixed-width lanes in a u64 word. A repeated lane mask selects the low Bits from each lane with PEXT for packing and PDEP for unpacking. Compile-time width specializations hoist masks out of the loop. Full groups and tails use separate masks. StreamWriter handles carries and final byte padding; StreamReader performs bounded little-endian reads. The implementation uses unsigned arithmetic for signed two's-complement masking.
+
+Widths 4, 8, 16, and 32 use direct nibble, byte, or word serialization. These paths preserve the same LSB-first little-endian format and avoid PEXT/PDEP where direct serialization is simpler. Width 16 unpacking masks every extracted 16-bit lane. The final correctness benchmark caught a missing lane mask in an earlier candidate; the path was fixed and rerun through the complete oracle matrix and sanitizers.
+
+A first generic implementation measured poorly against scalar: median sequential pack was about 0.39x and unpack about 0.46x of scalar baseline performance. The production version uses compile-time width-specific exported entry points to avoid a runtime switch and direct serialization for byte-aligned widths. The final sequential medians improved to 1.34x for pack kernels and 1.30x for unpack kernels across matched cases. Width 8 remains a clear regression and other widths vary by microarchitecture; the stage is not automatically selected over scalar.
+
+Assembly inspection of the BMI2-only archive found PEXT/PDEP instructions and no AVX instructions. The stage target is also built and exercised with LTO enabled; a shared consumer ran successfully, and its linked library contained PEXT/PDEP but no AVX instructions.
+
+4. Performance results
+----------------------
+
+Host and method:
+  CPU: Intel Xeon W-2133 @ 3.60 GHz, 8 logical CPUs available
+  Compiler: GCC 15.2.0
+  Build: Release, no sanitizers, no coverage, no profiling, no LTO
+  OpenMP: enabled, up to 8 threads
+  Dataset: uniform, SplitMix64 seed 88258663827800
+  Measurement: Google Benchmark 1.8.4, three repetitions, 0.01 s minimum per case
+
+The final independent-stage matrix covered widths 1–32, blocks 64 and 1024, single-block/256 KiB/1 MiB workloads, signed and raw pack input, raw unpack output, API and kernel modes, sequential execution, and OpenMP with 1 and 4 threads. It produced 37,632 JSON rows, 16,128 timed runs, and zero benchmark errors. The scalar sequential measurements drifted by a median 0.97–1.00x from the preserved baseline, so sequential baseline comparisons are usable. The OpenMP baseline had larger run-to-run drift; OpenMP ratios below compare BMI2 to scalar cases from the same run.
+
+Sequential BMI2 speedup over the preserved scalar baseline (speedup above 1.0x means BMI2 was faster):
+
+  Operation       Mode     Median    Range across matched configs    Faster configs
+  Pack            Kernel   1.338x    0.145–3.604x                    212 / 256
+  Pack            API      1.284x    0.153–4.360x                    201 / 256
+  Unpack          Kernel   1.304x    0.187–2.675x                    112 / 128
+  Unpack          API      1.235x    0.158–2.583x                    106 / 128
+
+Per-width sequential kernel speedups over scalar baseline (median of matched cases; >1.0x is faster):
+
+  Bits   Pack     Unpack       Bits   Pack     Unpack
+   1     2.38x     1.03x         17    1.23x     1.48x
+   2     1.49x     0.95x         18    1.20x     1.37x
+   3     1.36x     1.25x         19    1.10x     1.46x
+   4     1.25x     1.22x         20    1.12x     1.60x
+   5     1.48x     1.16x         21    1.50x     1.07x
+   6     1.44x     1.20x         22    1.18x     1.66x
+   7     1.50x     1.26x         23    1.49x     1.30x
+   8     0.32x     0.21x         24    0.68x     1.95x
+   9     1.43x     1.03x         25    1.53x     1.40x
+  10     1.44x     1.30x         26    1.27x     1.89x
+  11     1.35x     1.20x         27    1.20x     1.84x
+  12     1.63x     1.71x         28    1.25x     1.52x
+  13     1.22x     1.22x         29    1.35x     1.50x
+  14     1.25x     1.94x         30    1.30x     1.93x
+  15     1.60x     1.67x         31    1.54x     1.33x
+  16     0.85x     1.07x         32    0.82x     0.91x
+
+OpenMP, 4 threads, compared to scalar from the same run:
+
+  Operation       Mode     Median    Range across matched configs    Faster configs
+  Pack            Kernel   1.146x    0.205–4.123x                    156 / 256
+  Pack            API      1.183x    0.197–3.893x                    159 / 256
+  Unpack          Kernel   1.236x    0.173–150.201x                   82 / 128
+  Unpack          API      1.251x    0.213–38.095x                    83 / 128
+
+The OpenMP range contains unstable outliers and should not be treated as a throughput guarantee. perf stat was blocked by the VM's perf_event_paranoid setting (4); llvm-mca was unavailable. No physical DRAM bandwidth is inferred from payload throughput.
+
+The final mixed-pipeline matrix covered f32/f64, widths 1, 8, 12, 16, 24, and 32, blocks 64 and 1024, 256 KiB and 1 MiB, kernel mode, sequential execution, and OpenMP at 1 and 4 threads. It produced 11,592 rows, 4,968 timed runs, and zero benchmark errors.
+
+Median mixed-pipeline speedup against comparison pipeline (above 1.0x means mixed was faster):
+
+  Operation       Policy          Scalar staged   Scalar fused   Legacy fused BMI2
+  Compression     Sequential          1.020x         0.910x           0.102x
+  Decompression   Sequential          1.117x         1.086x           0.302x
+  Compression     OpenMP, 4 threads   0.573x         0.835x           0.114x
+  Decompression   OpenMP, 4 threads   0.946x         1.114x           0.402x
+
+At width 12, block 64, f32, 256 KiB, sequential kernel mode, compression measured 3.0345 ns/value scalar fused, 3.7593 scalar staged, 3.2390 mixed, and 0.2664 legacy fused BMI2. Signed decompression measured 1.9378, 2.7912, 2.3419, and 1.1008 ns/value respectively. Unsigned decompression measured 1.3940, 2.4466, 1.8858, and 1.0793 ns/value. The mixed path improves on scalar staged work in many configurations but does not replace the legacy fused SIMD codec on this CPU.
+
+Raw results remain outside the repository:
+  Baseline scalar stages: ~/.cache/pernix/bmi2-modernization/baseline-scalar-stage-all-widths.json
+  Baseline fused pipelines: ~/.cache/pernix/bmi2-modernization/baseline-fused-pipelines.json
+  Final BMI2 stage matrix: ~/.cache/pernix/bmi2-modernization/final-bmi2-stage-matrix.json
+  Final mixed pipelines: ~/.cache/pernix/bmi2-modernization/final-bmi2-pipelines.json
+  Validation logs and Clang smoke results: ~/.cache/pernix/bmi2-modernization/validation/
+
+5. Correctness and validation
+-----------------------------
+
+  GCC 15.2 Release, AVX2+BMI2+BMI2 stage, OpenMP: 9/9 Meson test groups passed.
+    Compiled GoogleTest binary: 961 tests, 760 passed, 201 skipped for uncompiled or unavailable optional backends.
+  GCC 15.2 Release, BMI2 stage without AVX2, OpenMP: 9/9 groups passed.
+    948 GoogleTests, 562 passed, 386 skipped for uncompiled optional backends.
+  GCC ASan+UBSan Debug, BMI2 stage without AVX2, OpenMP: 9/9 groups passed.
+    948 GoogleTests, 562 passed, 386 skipped; no sanitizer reports.
+  Clang 21.1.8 Release, BMI2 stage without AVX2 and OpenMP disabled: 7/7 groups passed.
+    960 GoogleTests, 564 passed, 396 skipped for uncompiled optional backends.
+  Clang BMI2 benchmark smoke: 180 timed cases, zero preflight errors.
+  gfortran 15.2 Fortran round-trip: 1/1 test passed.
+  BMI2-disabled static build: compiled backends reported scalar only; BMI2 availability was false and Packer returned UNSUPPORTED_IMPLEMENTATION.
+  Installed shared and static consumers: pack, unpack, and mixed-pipeline compile/run checks passed.
+  Exact README BMI2 example: compiled and ran against the installed shared library.
+  LTO-enabled BMI2-only shared build and consumer: compile/run passed; no AVX instructions found in the linked library.
+  BMI2-only stage target compile flags: -mbmi2 present; -mavx2 and AVX-512 flags absent.
+  Independent oracle and scalar-compatible pack/unpack matrix: widths 1–32 across all five block sizes, signed/raw packing, raw unpacking, single and three-block batches, sequential and OpenMP.
+  Mixed pipeline tests: f32/f64, signed and unsigned decode, representative widths, sequential and OpenMP.
+  CI: added a BMI2-stage-without-AVX2 job and changed sanitizer coverage to exercise the independent BMI2 stage.
+
+6. Limitations and remaining work
+---------------------------------
+
+PEXT/PDEP throughput varies substantially by CPU. Width 8 is markedly slower than scalar in this VM; pack widths 16, 24, and 32 also regress in some matched cases. Width-specific dispatch remains explicit in the typed API; no automatic global backend priority was changed. Mixed scalar/BMI2 pipelines are not expected to beat the legacy fused AVX2/BMI2 codec on this host.
+
+No physical CPU lacking BMI2 was available; unsupported-feature behavior is covered by synthetic capability tests and a BMI2-disabled build. perf hardware counters were unavailable, and llvm-mca was not installed. ARM and fallback-only platforms were not rebuilt as part of this goal.
+
+7. Reproduction
+----------------
+
+Build and test the independent stage without AVX2:
+  meson setup build-bmi2-stages --buildtype=release -Dtests=enabled -Dopenmp=enabled -Dx86_avx2=disabled -Dx86_bmi2=enabled
+  meson compile -C build-bmi2-stages
+  meson test -C build-bmi2-stages --print-errorlogs
+
+Build without BMI2:
+  meson setup build-no-bmi2 --buildtype=release --default-library=static -Dtests=disabled -Dbenchmarks=disabled -Dopenmp=disabled -Dx86_avx2=disabled -Dx86_bmi2=disabled
+  meson compile -C build-no-bmi2
+
+Run stage comparisons:
+  build-bmi2-stages/benchmarks/pernix-bench --pernix-suite=full \
+    --pernix-bits=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32 \
+    --pernix-blocks=64,1024 --pernix-sizes=single,262144,1048576 --pernix-threads=1,4 \
+    --benchmark_filter='^cpu/(scalar|x86-bmi2)/(pack|unpack)/' \
+    --benchmark_min_time=0.01s --benchmark_repetitions=3 \
+    --benchmark_out=stage-results.json --benchmark_out_format=json
+
+Run mixed-pipeline comparisons:
+  build-bmi2-stages/benchmarks/pernix-bench --pernix-suite=full \
+    --pernix-bits=1,8,12,16,24,32 --pernix-blocks=64,1024 \
+    --pernix-sizes=262144,1048576 --pernix-threads=1,4 \
+    --benchmark_filter='^cpu/(scalar|x86-bmi2|scalar\\+x86-bmi2)/(compress|decompress)/kernel/f(32|64)/.*' \
+    --benchmark_min_time=0.01s --benchmark_repetitions=3 \
+    --benchmark_out=pipeline-results.json --benchmark_out_format=json
+
+Inspect BMI2 instructions:
+  objdump -d --no-show-raw-insn build-bmi2-stages/src/cpu/x86_64/lib_pernix_x86_bmi2_stages.a
+  rg '\\b(pext|pdep)\\b' build-bmi2-stages/src/cpu/x86_64/lib_pernix_x86_bmi2_stages.a
+  perf stat -e cycles,instructions <benchmark-command>
+
+The perf command requires host permission to access hardware counters. The raw before/after JSON files listed above provide the recorded comparison data.
+
+8. Final repository state
+-------------------------
+
+  Integration branch: dev/modernization at 86ec12cb06c25e98f0818768ef83df457ead1da5
+  BMI2 implementation commit: 692bcb9023eb747a91d153c732627400ef1a0bd6 (SSH signature verified)
+  BMI2 feature branch: feat/simd-bmi2, available on origin
+  Rewritten remote refs: feat/scalar-modernization and feat/execution-policies
+  Unchanged remote main: 2be2e60c31da61656dbfb0370dad690ad013d8db
+  No pull request was created and the feature branch was not merged.
+  Tracked Markdown audit: README files only.
+  Root AGENTS.md: local and ignored, not committed.
+  Worktree: clean except for the ignored AGENTS.md.

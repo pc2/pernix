@@ -15,12 +15,24 @@ using CompressFunction = pernix_status (*)(std::span<const FloatT>, FloatT, std:
 
 template <typename FloatT>
 using CompressBatchFunction = pernix_status (*)(std::span<const FloatT>, FloatT, std::span<u8>, u32);
+template <typename FloatT>
+using CompressParallelFunction = pernix_status (*)(std::span<const FloatT>, FloatT, std::span<u8>, u32, execution::OpenMP,
+                                                    execution::Report*);
+template <typename FloatT>
+using CompressSequentialFunction = pernix_status (*)(std::span<const FloatT>, FloatT, std::span<u8>, u32, execution::Sequential,
+                                                      execution::Report*);
 
 template <typename FloatT>
 using DecompressFunction = pernix_status (*)(std::span<const u8>, FloatT, std::span<FloatT>, bool);
 
 template <typename FloatT>
 using DecompressBatchFunction = pernix_status (*)(std::span<const u8>, FloatT, std::span<FloatT>, u32, bool);
+template <typename FloatT>
+using DecompressParallelFunction = pernix_status (*)(std::span<const u8>, FloatT, std::span<FloatT>, u32, bool, execution::OpenMP,
+                                                      execution::Report*);
+template <typename FloatT>
+using DecompressSequentialFunction = pernix_status (*)(std::span<const u8>, FloatT, std::span<FloatT>, u32, bool, execution::Sequential,
+                                                        execution::Report*);
 
 template <typename FloatT>
 struct StagedPipelineFunctions {
@@ -28,10 +40,14 @@ struct StagedPipelineFunctions {
     CompressFunction<FloatT> compress_api;
     CompressBatchFunction<FloatT> compress_batch_kernel;
     CompressBatchFunction<FloatT> compress_batch_api;
+    CompressParallelFunction<FloatT> compress_parallel_api;
+    CompressSequentialFunction<FloatT> compress_sequential_api;
     DecompressFunction<FloatT> decompress_kernel;
     DecompressFunction<FloatT> decompress_api;
     DecompressBatchFunction<FloatT> decompress_batch_kernel;
     DecompressBatchFunction<FloatT> decompress_batch_api;
+    DecompressParallelFunction<FloatT> decompress_parallel_api;
+    DecompressSequentialFunction<FloatT> decompress_sequential_api;
 };
 
 template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
@@ -78,6 +94,13 @@ pernix_status compress_batch_api(const std::span<const FloatT> input, const Floa
     using Pipeline = pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>;
     using Staged = typename Pipeline::StagedCompressor;
     return Staged::compress_blocks(input, inverse_scale, output, blocks);
+}
+
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename Policy>
+pernix_status compress_parallel_api(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output,
+                                     const u32 blocks, Policy policy, execution::Report* report) {
+    using Staged = typename pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>::StagedCompressor;
+    return Staged::compress_blocks(input, inverse_scale, output, blocks, policy, report);
 }
 
 template <unsigned Bits, std::size_t BlockBytes, typename FloatT>
@@ -138,6 +161,13 @@ pernix_status decompress_batch_api(const std::span<const u8> input, const FloatT
     return Staged::decompress_blocks(input, scale, output, blocks, sign_values);
 }
 
+template <unsigned Bits, std::size_t BlockBytes, typename FloatT, typename Policy>
+pernix_status decompress_parallel_api(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output,
+                                       const u32 blocks, const bool sign_values, Policy policy, execution::Report* report) {
+    using Staged = typename pernix::Pipeline<backend::Scalar, Bits, BlockBytes, FloatT>::StagedDecompressor;
+    return Staged::decompress_blocks(input, scale, output, blocks, sign_values, policy, report);
+}
+
 template <typename FloatT, std::size_t BlockBytes, std::size_t... Indices>
 constexpr auto make_block_pipeline_table(std::index_sequence<Indices...>) {
     return std::array<StagedPipelineFunctions<FloatT>, sizeof...(Indices)>{
@@ -146,10 +176,14 @@ constexpr auto make_block_pipeline_table(std::index_sequence<Indices...>) {
             &compress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
             &compress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
             &compress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
+            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::OpenMP>,
+            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::Sequential>,
             &decompress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
             &decompress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
             &decompress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
-            &decompress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>}...};
+            &decompress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT>,
+            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::OpenMP>,
+            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, execution::Sequential>}...};
 }
 
 template <typename FloatT, std::size_t BlockBytes>

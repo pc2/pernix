@@ -35,6 +35,9 @@ struct BenchmarkCase {
     std::uint64_t seed         = 0;
     unsigned requested_threads = 1;
     PipelineStrategy pipeline_strategy = PipelineStrategy::Fused;
+    bool force_parallel = true;
+    std::size_t min_bytes_per_thread = 16384;
+    bool explicit_sequential = false;
 };
 
 template <typename FloatT>
@@ -67,7 +70,10 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     name += "/size:" + benchmark_case.size.name() + "/" + std::string(validation::execution_policy_name(benchmark_case.execution_policy));
     if (benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp) {
         name += "/threads:" + std::to_string(benchmark_case.requested_threads);
+        if (!benchmark_case.force_parallel) name += "/mode:auto";
     }
+    if (benchmark_case.execution_policy == validation::ExecutionPolicy::Sequential && benchmark_case.explicit_sequential)
+        name += "/policy:explicit";
     return name;
 }
 }  // namespace pernix::benchmarks

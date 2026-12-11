@@ -56,7 +56,12 @@ void run_quantize(benchmark::State& state, const BenchmarkCase benchmark_case) {
     auto invoke_single = [&]() -> int {
         return operation(input.span().first(first_values), inverse_scale, output.span().first(first_values));
     };
-    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_range, output.data());
+    auto invoke_parallel_api = [&](auto policy, execution::Report* report) -> int {
+        if constexpr (std::is_same_v<decltype(policy), execution::OpenMP>)
+            return stages->parallel_api(input.span(), inverse_scale, output.span(), policy, report);
+        else return stages->sequential_api(input.span(), inverse_scale, output.span(), policy, report);
+    };
+    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_range, invoke_parallel_api, output.data());
 }
 }  // namespace pernix::benchmarks
 

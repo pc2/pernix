@@ -18,6 +18,7 @@
 #include "../common/benchmark_case.hpp"
 #include "../common/buffers.hpp"
 #include "../common/metrics.hpp"
+#include "stage_support.hpp"
 
 namespace pernix::benchmarks {
 template <typename FloatT>
@@ -108,41 +109,11 @@ void run_decompress(benchmark::State& state, const BenchmarkCase benchmark_case)
         return block_kernel.func(input_part.data(), scale, output_part.data());
     };
 
-    unsigned actual_threads = 1;
-    int warmup_status       = 0;
-    if (benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp) {
-        warmup_status = validation::execute_block_ranges(benchmark_case.execution_policy, workload->blocks,
-                                                         benchmark_case.requested_threads, invoke_batch, &actual_threads);
-    } else if (benchmark_case.size.single_block) {
-        warmup_status = invoke_single();
-    } else {
-        warmup_status = invoke_batch(0, workload->blocks);
-    }
-    if (warmup_status != 0) {
-        state.SkipWithError("decompression warm-up failed");
-        return;
-    }
-    for (auto _ : state) {
-        static_cast<void>(_);
-        int status = 0;
-        if (benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp) {
-            status = validation::execute_block_ranges(benchmark_case.execution_policy, workload->blocks, benchmark_case.requested_threads,
-                                                      invoke_batch);
-        } else if (benchmark_case.size.single_block) {
-            status = invoke_single();
-        } else {
-            status = invoke_batch(0, workload->blocks);
-        }
-        if (status != 0) {
-            state.SkipWithError("decompression operation returned a non-success status");
-            break;
-        }
-        benchmark::DoNotOptimize(output.data());
-        benchmark::ClobberMemory();
-    }
-    add_counters(state, *workload,
-                 benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp ? benchmark_case.requested_threads : 1,
-                 actual_threads, benchmark_case.operation);
+    auto invoke_parallel_api = [&](auto policy, execution::Report* report) -> int {
+        return dispatcher.template decompress_blocks<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes,
+            std::span<const u8>(input.data(), input.size()), scale, output.span(), workload->blocks, sign_values, policy, report);
+    };
+    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_batch, invoke_parallel_api, output.data());
 }
 }  // namespace pernix::benchmarks
 

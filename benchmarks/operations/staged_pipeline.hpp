@@ -70,7 +70,12 @@ void run_staged_compress(benchmark::State& state, const BenchmarkCase& benchmark
         return single(std::span<const FloatT>(input.data(), static_cast<std::size_t>(workload->values_per_block)), inverse_scale,
                       std::span<u8>(output.data(), benchmark_case.block_bytes));
     };
-    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_batch, output.data());
+    auto invoke_parallel_api = [&](auto policy, execution::Report* report) -> int {
+        if constexpr (std::is_same_v<decltype(policy), execution::OpenMP>)
+            return functions->compress_parallel_api(input.span(), inverse_scale, output.span(), workload->blocks, policy, report);
+        else return functions->compress_sequential_api(input.span(), inverse_scale, output.span(), workload->blocks, policy, report);
+    };
+    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_batch, invoke_parallel_api, output.data());
 }
 
 template <typename FloatT>
@@ -125,7 +130,12 @@ void run_staged_decompress(benchmark::State& state, const BenchmarkCase& benchma
         return single(std::span<const u8>(input.data(), benchmark_case.block_bytes), scale,
                       std::span<FloatT>(output.data(), static_cast<std::size_t>(workload->values_per_block)), sign_values);
     };
-    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_batch, output.data());
+    auto invoke_parallel_api = [&](auto policy, execution::Report* report) -> int {
+        if constexpr (std::is_same_v<decltype(policy), execution::OpenMP>)
+            return functions->decompress_parallel_api(input.span(), scale, output.span(), workload->blocks, sign_values, policy, report);
+        else return functions->decompress_sequential_api(input.span(), scale, output.span(), workload->blocks, sign_values, policy, report);
+    };
+    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_batch, invoke_parallel_api, output.data());
 }
 }  // namespace pernix::benchmarks
 

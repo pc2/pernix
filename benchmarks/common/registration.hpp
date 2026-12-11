@@ -226,7 +226,7 @@ void register_operation_config(RegistryReport& report, const Options& options,
         const std::array modes{MeasurementMode::Kernel, MeasurementMode::Api};
         const std::size_t mode_count = options.register_api_mode ? 2U : 1U;
         for (std::size_t mode_index = 0; mode_index < mode_count; ++mode_index) {
-            const auto policy_count = options.register_openmp && !size.single_block ? 2U : 1U;
+            const auto policy_count = options.register_openmp && (!size.single_block || options.openmp_single) ? 2U : 1U;
             for (std::size_t policy_index = 0; policy_index < policy_count; ++policy_index) {
                 const auto policy = policy_index == 0 ? validation::ExecutionPolicy::Sequential : validation::ExecutionPolicy::OpenMp;
                 const auto thread_count = policy == validation::ExecutionPolicy::OpenMp ? options.openmp_thread_counts.size() : 1U;
@@ -251,6 +251,9 @@ void register_operation_config(RegistryReport& report, const Options& options,
                                                  policy == validation::ExecutionPolicy::OpenMp
                                                      ? options.openmp_thread_counts[thread_index]
                                                      : 1U};
+                    benchmark_case.force_parallel = !options.automatic_openmp;
+                    benchmark_case.min_bytes_per_thread = options.min_bytes_per_thread;
+                    benchmark_case.explicit_sequential = options.explicit_sequential;
                     register_case<ValueT>(report, benchmark_case);
                 }
             }
@@ -302,7 +305,7 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                 const std::array modes{MeasurementMode::Kernel, MeasurementMode::Api};
                                 const std::size_t mode_count = options.register_api_mode ? 2U : 1U;
                                 for (std::size_t mode_index = 0; mode_index < mode_count; ++mode_index) {
-                                    const auto policy_count = options.register_openmp && !size.single_block ? 2U : 1U;
+                                    const auto policy_count = options.register_openmp && (!size.single_block || options.openmp_single) ? 2U : 1U;
                                     for (std::size_t policy_index = 0; policy_index < policy_count; ++policy_index) {
                                         const auto policy = policy_index == 0 ? validation::ExecutionPolicy::Sequential
                                                                               : validation::ExecutionPolicy::OpenMp;
@@ -323,6 +326,9 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                                                          policy == validation::ExecutionPolicy::OpenMp
                                                                              ? options.openmp_thread_counts[thread_index]
                                                                              : 1U};
+                                            benchmark_case.force_parallel = !options.automatic_openmp;
+                                            benchmark_case.min_bytes_per_thread = options.min_bytes_per_thread;
+                                            benchmark_case.explicit_sequential = options.explicit_sequential;
                                             if (policy == validation::ExecutionPolicy::OpenMp &&
                                                 validation::configuration_reason(descriptor, operation, bits, block_bytes, value_type,
                                                                                  validation::SignMode::NotApplicable, true,
@@ -365,7 +371,7 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                     const std::array modes{MeasurementMode::Kernel, MeasurementMode::Api};
                                     const std::size_t mode_count = options.register_api_mode ? 2U : 1U;
                                     for (std::size_t mode_index = 0; mode_index < mode_count; ++mode_index) {
-                                        const auto policy_count = options.register_openmp && !size.single_block ? 2U : 1U;
+                                        const auto policy_count = options.register_openmp && (!size.single_block || options.openmp_single) ? 2U : 1U;
                                         for (std::size_t policy_index = 0; policy_index < policy_count; ++policy_index) {
                                             const auto policy = policy_index == 0 ? validation::ExecutionPolicy::Sequential
                                                                                   : validation::ExecutionPolicy::OpenMp;
@@ -386,6 +392,9 @@ inline RegistryReport register_benchmarks(const Options& options) {
                                                                              policy == validation::ExecutionPolicy::OpenMp
                                                                                  ? options.openmp_thread_counts[thread_index]
                                                                                  : 1U};
+                                                benchmark_case.force_parallel = !options.automatic_openmp;
+                                                benchmark_case.min_bytes_per_thread = options.min_bytes_per_thread;
+                                                benchmark_case.explicit_sequential = options.explicit_sequential;
                                                 if (policy == validation::ExecutionPolicy::OpenMp &&
                                                     validation::configuration_reason(descriptor, operation, bits, block_bytes, value_type,
                                                                                      sign_mode, true,

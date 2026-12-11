@@ -55,7 +55,12 @@ inline void run_unpack(benchmark::State& state, const BenchmarkCase benchmark_ca
     auto invoke_single = [&]() -> int {
         return single_operation(input.span().first(benchmark_case.block_bytes), output.span().first(values_per_block));
     };
-    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_range, output.data());
+    auto invoke_parallel_api = [&](auto policy, execution::Report* report) -> int {
+        if constexpr (std::is_same_v<decltype(policy), execution::OpenMP>)
+            return stages->parallel_api(input.span(), output.span(), workload->blocks, policy, report);
+        else return stages->sequential_api(input.span(), output.span(), workload->blocks, policy, report);
+    };
+    stage_support::execute(state, benchmark_case, *workload, invoke_single, invoke_range, invoke_parallel_api, output.data());
 }
 }  // namespace pernix::benchmarks
 

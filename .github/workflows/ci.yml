@@ -202,6 +202,29 @@ jobs:
       - name: Install
         run: meson install -C build --destdir "$RUNNER_TEMP/pernix-stage"
 
+      - name: Build and run installed C++ OpenMP consumer
+        env:
+          PERNIX_STAGE: ${{ runner.temp }}/pernix-stage
+        run: |
+          set -eu
+          export PKG_CONFIG_PATH="$(find "$PERNIX_STAGE" -type d -name pkgconfig -print | paste -sd: -)"
+          export PKG_CONFIG_SYSROOT_DIR="$PERNIX_STAGE"
+          cxxflags="$(pkg-config --cflags pernix)"
+          libs="$(pkg-config --static --libs pernix)"
+          g++ -std=c++20 $cxxflags tests/installed_execution_consumer.cpp $libs -o "$RUNNER_TEMP/pernix-installed-consumer"
+          header_cxxflags="$(pkg-config --cflags pernix-header-only-openmp)"
+          header_libs="$(pkg-config --libs pernix-header-only-openmp)"
+          g++ -std=c++20 $header_cxxflags tests/installed_execution_consumer.cpp $header_libs -o "$RUNNER_TEMP/pernix-installed-header-openmp-consumer"
+          sequential_cxxflags="$(pkg-config --cflags pernix-header-only)"
+          sequential_flags="$(pkg-config --cflags --libs pernix-header-only)"
+          case "$sequential_flags" in *-fopenmp*) echo "sequential header-only package unexpectedly requires OpenMP" >&2; exit 1;; esac
+          g++ -std=c++20 $sequential_cxxflags tests/installed_sequential_consumer.cpp -o "$RUNNER_TEMP/pernix-installed-header-sequential-consumer"
+          libdir="$(dirname "$(find "$PERNIX_STAGE" -type f \( -name 'libpernix.so.*' -o -name 'libpernix.a' \) -print -quit)")"
+          export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          "$RUNNER_TEMP/pernix-installed-consumer"
+          OMP_DYNAMIC=FALSE OMP_NUM_THREADS=2 "$RUNNER_TEMP/pernix-installed-header-openmp-consumer"
+          "$RUNNER_TEMP/pernix-installed-header-sequential-consumer"
+
       - name: Test
         run: meson test -C build --print-errorlogs
 
@@ -248,10 +271,15 @@ jobs:
             cxx: clang++
             openmp: disabled
             x86_64: enabled
+          - name: clang-openmp
+            cc: clang
+            cxx: clang++
+            openmp: enabled
+            x86_64: disabled
           - name: fallback-only
             cc: gcc
             cxx: g++
-            openmp: disabled
+            openmp: enabled
             x86_64: disabled
 
     steps:
@@ -282,7 +310,7 @@ jobs:
       - name: List benchmark cases
         run: |
           build-bench/benchmarks/pernix-bench \
-            --pernix-suite=smoke --pernix-bits=1,9,24,25,31,32 --pernix-sizes=4096 \
+            --pernix-suite=smoke --pernix-bits=1,9,12,24,25,31,32 --pernix-sizes=4096 \
             --benchmark_list_tests=true > "$RUNNER_TEMP/pernix-benchmark-list.txt"
           grep -q '^cpu/scalar/compress/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
           grep -q '^cpu/scalar/decompress/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
@@ -303,8 +331,19 @@ jobs:
             thread_args=(--pernix-threads=1,2)
           fi
           build-bench/benchmarks/pernix-bench \
-            --pernix-suite=smoke --pernix-bits=1,9,24,25,31,32 --pernix-sizes=4096 "${thread_args[@]}" \
+            --pernix-suite=smoke --pernix-bits=1,9,12,24,25,31,32 --pernix-sizes=4096 "${thread_args[@]}" \
             --benchmark_min_time=0.001s --benchmark_repetitions=1 \
             --benchmark_filter='.*' \
             --benchmark_out="$RUNNER_TEMP/pernix-benchmark.json" --benchmark_out_format=json
           python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])); b=[x for x in d["benchmarks"] if x.get("run_type")=="iteration"]; c=d["context"]; names=[x["name"] for x in b]; ops={n.split("/")[2] for n in names}; assert b; assert len(b)==len(d["benchmarks"]); assert all(not x.get("error_occurred") and not x.get("skipped") for x in b); assert all(k in c for k in ("compiler", "git_commit", "cpu_model", "backend_registry", "dataset_seed")); assert all(k in b[0] for k in ("values_per_second", "blocks_per_second", "ns_per_value", "logical_GiB_per_second", "input_GiB_per_second", "output_GiB_per_second", "actual_threads")); assert {"compress","decompress","quantize","dequantize","pack","unpack"} <= ops; assert all(any("bits:"+w in n for n in names) for w in ("1","9","24","25","31","32")); assert any("/pipeline:staged/" in n for n in names); assert os.environ["OPENMP_MODE"] != "enabled" or any("/openmp/" in n for n in names)' "$RUNNER_TEMP/pernix-benchmark.json"
+
+      - name: Check production OpenMP automatic fallback
+        if: matrix.openmp == 'enabled'
+        run: |
+          build-bench/benchmarks/pernix-bench \
+            --pernix-suite=smoke --pernix-bits=12 --pernix-sizes=4096 --pernix-threads=1,2 \
+            --pernix-openmp-mode=auto --pernix-min-bytes-per-thread=1048576 \
+            --benchmark_filter='^cpu/scalar/.*openmp/threads:.*mode:auto/real_time$' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1 \
+            --benchmark_out="$RUNNER_TEMP/pernix-auto.json" --benchmark_out_format=json
+          python3 -c 'import json,sys; b=json.load(open(sys.argv[1]))["benchmarks"]; assert b; assert all(not r.get("error_occurred") and r["effective_openmp"] == 0 and r["fallback_reason"] == 2 for r in b)' "$RUNNER_TEMP/pernix-auto.json"

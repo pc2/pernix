@@ -325,6 +325,9 @@ jobs:
       - name: Run benchmark and validate JSON metadata and counters
         env:
           OPENMP_MODE: ${{ matrix.openmp }}
+          OMP_DYNAMIC: "FALSE"
+          OMP_PROC_BIND: close
+          OMP_PLACES: cores
         run: |
           thread_args=()
           if [[ "$OPENMP_MODE" == "enabled" ]]; then

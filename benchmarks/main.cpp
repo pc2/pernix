@@ -19,6 +19,10 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // Capture the process allocation before the OpenMP runtime applies OMP_PROC_BIND
+    // to the initial thread and narrows its sched affinity to one place.
+    const auto host = pernix::benchmarks::collect_host_metadata();
+
 #if defined(PERNIX_BENCHMARK_OPENMP)
     constexpr bool openmp_enabled = true;
     omp_set_dynamic(0);
@@ -26,7 +30,6 @@ int main(int argc, char** argv) {
 #else
     constexpr bool openmp_enabled = false;
 #endif
-    const auto host = pernix::benchmarks::collect_host_metadata();
     if (options.custom_threads && !openmp_enabled) {
         std::fprintf(stderr, "PERNIX benchmark argument error: --pernix-threads requires an OpenMP-enabled build\n");
         return 2;

@@ -68,7 +68,7 @@ enabled, Meson first checks for a system installation and has a WrapDB fallback 
 meson setup build-bench --buildtype=release -Dbenchmarks=enabled -Dopenmp=disabled
 meson compile -C build-bench
 
-# OpenMP build (OpenMP is scoped to the benchmark and validation targets)
+# OpenMP production and benchmark build
 meson setup build-bench-openmp --buildtype=release -Dbenchmarks=enabled -Dopenmp=enabled
 meson compile -C build-bench-openmp
 
@@ -77,9 +77,9 @@ meson setup build-profile --buildtype=debugoptimized -Dbenchmarks=enabled -Dprof
 meson compile -C build-profile
 ```
 
-`-Dopenmp=auto` enables the harness only when the C++ compiler and runtime are available. `-Dopenmp=disabled` does not
-require OpenMP headers or libraries and registers sequential cases only. The production library target receives no
-OpenMP dependency from this framework.
+`-Dopenmp=auto` enables production execution when the C++ compiler and runtime are available. `-Dopenmp=disabled` does
+not require OpenMP headers or libraries and registers sequential cases only. Production OpenMP is available even when
+benchmarks are disabled.
 
 List all default smoke cases and run a short smoke measurement:
 
@@ -116,6 +116,10 @@ Available PERNIX options all use `--pernix-name=value` syntax:
 | `--pernix-blocks` | Comma-separated values from 64, 128, 256, 512, 1024 |
 | `--pernix-sizes` | `single` and/or positive logical input sizes in bytes |
 | `--pernix-threads` | Positive comma-separated OpenMP thread counts; requires an OpenMP build |
+| `--pernix-openmp-single` | `true` registers OpenMP cases for `single` workloads; default `false` |
+| `--pernix-sequential-policy` | `direct` (default) or `explicit` (names add `/policy:explicit`) |
+| `--pernix-openmp-mode` | `forced` (default, historical names) or `auto` (names add `/mode:auto`) |
+| `--pernix-min-bytes-per-thread` | Threshold for automatic execution; default `16384` logical bytes |
 | `--pernix-distribution` | `uniform`, `normal`, `constant`, `zero`, `increasing`, `decreasing`, `quantization-boundary`, `saturation-boundary` |
 | `--pernix-seed` | Unsigned decimal or hexadecimal seed |
 
@@ -158,9 +162,10 @@ Datasets use a fixed SplitMix64 generator rather than standard-library random di
 across library implementations. Dataset generation, aligned buffer allocation, scale computation, dispatcher creation,
 correctness preflight, and OpenMP runtime warm-up happen before Google Benchmark enters its timed loop. The measured
 compression/decompression call includes public API validation/dispatch only in `api` mode. Kernel mode selects the
-backend function pointer once and measures the native single-block function or native multi-block function. OpenMP
-creates one parallel region per measured batch and uses static contiguous block ranges; it does not use Google
-Benchmark's own thread runner. Requested and observed OpenMP team sizes are counters.
+backend function pointer once and measures the native single-block function or native multi-block function. API mode
+calls the policy-aware production API; kernel mode uses the same production range executor around selected native
+kernels. OpenMP uses contiguous ranges and does not use Google Benchmark's thread runner. Counters report the requested
+and actual team size from timed calls, effective execution, forced mode, threshold, and fallback reason.
 
 Nominal workload sizes are logical uncompressed payload sizes, rounded up to whole codec blocks. Quantize/dequantize use
 fixed 64-byte value groups for workload accounting and omit block latency and compression ratio. Every JSON result
@@ -240,7 +245,7 @@ OpenMP builds) parallel output equivalence for one-block and remainder batches. 
 and fallback-only variants; it validates all six operation listings, widths 1, 9, 24, 25, 31, and 32, JSON
 metadata/counters, and selected sequential/OpenMP smoke cases without performance thresholds.
 
-The benchmark framework does not add production OpenMP codec entry points, CUDA support, cache eviction, NUMA first-touch
-control, hardware-counter integration, or CI speed thresholds. The initial benchmark
+The benchmark framework does not add CUDA support, cache eviction, NUMA first-touch control, hardware-counter integration,
+or CI speed thresholds. The initial benchmark
 VM is virtualized and is suitable for functional validation and preliminary comparisons only. Slurm execution on Otus
 or Noctua 2 and physical HPC baselines must be run separately.

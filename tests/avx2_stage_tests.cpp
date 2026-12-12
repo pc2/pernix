@@ -495,7 +495,7 @@ TEST(Avx2StageTest, QuantizationMatchesIndependentBoundaryExpectations) {
         {
          {{0, 0, 0, 2, 0, -2, 0, 2047, -2048, 2047, -2048, 1, -1, 0, 2, -2}},
          {{0, 0, 0, 1, -1, -2, 0, 2047, -2048, 2047, -2048, 1, -1, 0, 2, -2}},
-        {{0, 0, 1, 2, 0, -1, 0, 2047, -2048, 2047, -2048, 1, -1, 1, 2, -2}},
+         {{0, 0, 1, 2, 0, -1, 0, 2047, -2048, 2047, -2048, 1, -1, 1, 2, -2}},
          {{0, 0, 0, 1, 0, -1, 0, 2047, -2048, 2047, -2048, 1, -1, 0, 2, -2}},
          }
     };
@@ -517,6 +517,28 @@ TEST(Avx2StageTest, QuantizationMatchesIndependentBoundaryExpectations) {
     EXPECT_EQ(width32_output,
               (std::array<i32, 7>{2147483520, std::numeric_limits<i32>::max(), std::numeric_limits<i32>::min(),
                                   std::numeric_limits<i32>::min(), 0, std::numeric_limits<i32>::max(), std::numeric_limits<i32>::min()}));
+
+    ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
+    const std::array<float, 10> width1_input{-1.0F,
+                                             -0.0F,
+                                             0.0F,
+                                             0.49F,
+                                             0.5F,
+                                             0.51F,
+                                             1.0F,
+                                             1.5F,
+                                             std::numeric_limits<float>::infinity(),
+                                             std::numeric_limits<float>::quiet_NaN()};
+    std::array<i32, 10> width1_output{};
+    ASSERT_EQ((pernix::Quantizer<pernix::backend::AVX2, 1, float>::quantize(width1_input, 1.0F, width1_output)), PERNIX_STATUS_OK);
+    EXPECT_EQ(width1_output, (std::array<i32, 10>{0, 0, 0, 0, 0, 1, 1, 1, 1, 0}));
+
+    const std::array<double, 10> width1_double_input{
+        -1.0, -0.0, 0.0, 0.49, 0.5, 0.51, 1.0, 1.5, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+    std::array<i32, 10> width1_double_output{};
+    ASSERT_EQ((pernix::Quantizer<pernix::backend::AVX2, 1, double>::quantize(width1_double_input, 1.0, width1_double_output)),
+              PERNIX_STATUS_OK);
+    EXPECT_EQ(width1_double_output, (std::array<i32, 10>{0, 0, 0, 0, 0, 1, 1, 1, 1, 0}));
 }
 
 TEST(Avx2StageTest, FullRangeSignedAndUnsignedDequantizationMatchesScalar) {

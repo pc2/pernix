@@ -93,56 +93,56 @@ struct UnpackStages {
     UnpackSequentialFunction sequential_api;
 };
 
-template <unsigned Bits, typename FloatT>
+template <unsigned Bits, typename FloatT, typename BackendTag = backend::Scalar>
 pernix_status quantize_kernel(const std::span<const FloatT> input, const FloatT inverse_scale,
                               const std::span<detail::SignedQuantizedValue> output) {
-    detail::backend_implementation<backend::Scalar>::template quantize_unchecked<Bits>(input, inverse_scale, output);
+    detail::backend_implementation<BackendTag>::template quantize_unchecked<Bits>(input, inverse_scale, output);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, typename FloatT>
+template <unsigned Bits, typename FloatT, typename BackendTag = backend::Scalar>
 pernix_status quantize_api(const std::span<const FloatT> input, const FloatT inverse_scale,
                            const std::span<detail::SignedQuantizedValue> output) {
-    return Quantizer<backend::Scalar, Bits, FloatT>::quantize(input, inverse_scale, output);
+    return Quantizer<BackendTag, Bits, FloatT>::quantize(input, inverse_scale, output);
 }
 
-template <unsigned Bits, typename FloatT, typename Policy>
+template <unsigned Bits, typename FloatT, typename Policy, typename BackendTag = backend::Scalar>
 pernix_status quantize_parallel_api(const std::span<const FloatT> input, const FloatT inverse_scale,
                                    const std::span<detail::SignedQuantizedValue> output, const Policy policy,
                                    execution::Report* report) {
-    return Quantizer<backend::Scalar, Bits, FloatT>::quantize(input, inverse_scale, output, policy, report);
+    return Quantizer<BackendTag, Bits, FloatT>::quantize(input, inverse_scale, output, policy, report);
 }
 
-template <unsigned Bits, typename FloatT>
+template <unsigned Bits, typename FloatT, typename BackendTag = backend::Scalar>
 pernix_status dequantize_signed_kernel(const std::span<const detail::SignedQuantizedValue> input, const FloatT scale,
                                       const std::span<FloatT> output) {
-    detail::backend_implementation<backend::Scalar>::template dequantize_unchecked<Bits>(input, scale, output);
+    detail::backend_implementation<BackendTag>::template dequantize_unchecked<Bits>(input, scale, output);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, typename FloatT>
+template <unsigned Bits, typename FloatT, typename BackendTag = backend::Scalar>
 pernix_status dequantize_signed_api(const std::span<const detail::SignedQuantizedValue> input, const FloatT scale,
                                    const std::span<FloatT> output) {
-    return Dequantizer<backend::Scalar, Bits, FloatT>::template dequantize<detail::SignedQuantizedValue>(input, scale, output);
+    return Dequantizer<BackendTag, Bits, FloatT>::template dequantize<detail::SignedQuantizedValue>(input, scale, output);
 }
 
-template <unsigned Bits, typename FloatT>
+template <unsigned Bits, typename FloatT, typename BackendTag = backend::Scalar>
 pernix_status dequantize_unsigned_kernel(const std::span<const detail::RawPackedValue> input, const FloatT scale,
                                         const std::span<FloatT> output) {
-    detail::backend_implementation<backend::Scalar>::template dequantize_unchecked<Bits>(input, scale, output);
+    detail::backend_implementation<BackendTag>::template dequantize_unchecked<Bits>(input, scale, output);
     return PERNIX_STATUS_OK;
 }
 
-template <unsigned Bits, typename FloatT>
+template <unsigned Bits, typename FloatT, typename BackendTag = backend::Scalar>
 pernix_status dequantize_unsigned_api(const std::span<const detail::RawPackedValue> input, const FloatT scale,
                                      const std::span<FloatT> output) {
-    return Dequantizer<backend::Scalar, Bits, FloatT>::template dequantize<detail::RawPackedValue>(input, scale, output);
+    return Dequantizer<BackendTag, Bits, FloatT>::template dequantize<detail::RawPackedValue>(input, scale, output);
 }
 
-template <unsigned Bits, typename FloatT, typename IntegerT, typename Policy>
+template <unsigned Bits, typename FloatT, typename IntegerT, typename Policy, typename BackendTag = backend::Scalar>
 pernix_status dequantize_parallel_api(const std::span<const IntegerT> input, const FloatT scale, const std::span<FloatT> output,
                                      const Policy policy, execution::Report* report) {
-    return Dequantizer<backend::Scalar, Bits, FloatT>::template dequantize<IntegerT>(input, scale, output, policy, report);
+    return Dequantizer<BackendTag, Bits, FloatT>::template dequantize<IntegerT>(input, scale, output, policy, report);
 }
 
 template <typename BackendTag, unsigned Bits, usize BlockBytes, typename IntegerT>
@@ -201,37 +201,37 @@ pernix_status unpack_parallel_api(const std::span<const u8> input, const std::sp
     return Unpacker<BackendTag, Bits, BlockBytes>::unpack_blocks(input, output, blocks, policy, report);
 }
 
-template <typename FloatT, std::size_t... Indices>
+template <typename FloatT, typename BackendTag = backend::Scalar, std::size_t... Indices>
 constexpr auto make_quantize_table(std::index_sequence<Indices...>) {
     return std::array<UnaryFloatStage<FloatT>, sizeof...(Indices)>{
-        UnaryFloatStage<FloatT>{&quantize_kernel<static_cast<unsigned>(Indices + 1U), FloatT>,
-                                &quantize_api<static_cast<unsigned>(Indices + 1U), FloatT>,
-                                &quantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, execution::OpenMP>,
-                                &quantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, execution::Sequential>}...};
+        UnaryFloatStage<FloatT>{&quantize_kernel<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
+                                &quantize_api<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
+                                &quantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, execution::OpenMP, BackendTag>,
+                                &quantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, execution::Sequential, BackendTag>}...};
 }
 
-template <typename FloatT>
+template <typename FloatT, typename BackendTag = backend::Scalar>
 const UnaryFloatStage<FloatT>* select_quantize(const u8 bit_width) noexcept {
-    static constexpr auto table = make_quantize_table<FloatT>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_quantize_table<FloatT, BackendTag>(std::make_index_sequence<32>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
-template <typename FloatT, std::size_t... Indices>
+template <typename FloatT, typename BackendTag = backend::Scalar, std::size_t... Indices>
 constexpr auto make_dequantize_table(std::index_sequence<Indices...>) {
     return std::array<DequantizeStages<FloatT>, sizeof...(Indices)>{
-        DequantizeStages<FloatT>{&dequantize_signed_kernel<static_cast<unsigned>(Indices + 1U), FloatT>,
-                                 &dequantize_signed_api<static_cast<unsigned>(Indices + 1U), FloatT>,
-                                 &dequantize_unsigned_kernel<static_cast<unsigned>(Indices + 1U), FloatT>,
-                                 &dequantize_unsigned_api<static_cast<unsigned>(Indices + 1U), FloatT>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::SignedQuantizedValue, execution::OpenMP>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::RawPackedValue, execution::OpenMP>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::SignedQuantizedValue, execution::Sequential>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::RawPackedValue, execution::Sequential>}...};
+        DequantizeStages<FloatT>{&dequantize_signed_kernel<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
+                                 &dequantize_signed_api<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
+                                 &dequantize_unsigned_kernel<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
+                                 &dequantize_unsigned_api<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::SignedQuantizedValue, execution::OpenMP, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::RawPackedValue, execution::OpenMP, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::SignedQuantizedValue, execution::Sequential, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::RawPackedValue, execution::Sequential, BackendTag>}...};
 }
 
-template <typename FloatT>
+template <typename FloatT, typename BackendTag = backend::Scalar>
 const DequantizeStages<FloatT>* select_dequantize(const u8 bit_width) noexcept {
-    static constexpr auto table = make_dequantize_table<FloatT>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_dequantize_table<FloatT, BackendTag>(std::make_index_sequence<32>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 

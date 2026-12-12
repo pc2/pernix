@@ -204,6 +204,7 @@ constexpr u32 cpu_feature_mask(const CpuFeatures& features) noexcept {
 enum class StageBackend : u8 {
     Scalar,
     X86Bmi2,
+    X86Avx2,
 };
 
 enum StageOperation : u8 {
@@ -243,6 +244,8 @@ inline constexpr u8 kScalarStageOperations = StageQuantization | StageDequantiza
 inline constexpr u8 kScalarStageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32 | StagePackedBytes;
 inline constexpr u8 kBmi2StageOperations = StagePacking | StageUnpacking;
 inline constexpr u8 kBmi2StageValues = StageSignedI32 | StageRawU32 | StagePackedBytes;
+inline constexpr u8 kAvx2StageOperations = StageQuantization | StageDequantization;
+inline constexpr u8 kAvx2StageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32;
 
 inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
     {StageBackend::Scalar, "scalar", 0U, true,
@@ -253,6 +256,13 @@ inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
 #else
     {StageBackend::X86Bmi2, "x86-bmi2", CpuBmi2, false,
      {1, 32, kSupportedBlockSizeMask, kBmi2StageOperations, kBmi2StageValues, true, true}},
+#endif
+#if defined(PERNIX_BUILD_X86_AVX2_STAGES)
+    {StageBackend::X86Avx2, "x86-avx2", CpuAvx2, true,
+     {1, 32, kSupportedBlockSizeMask, kAvx2StageOperations, kAvx2StageValues, true, true}},
+#else
+    {StageBackend::X86Avx2, "x86-avx2", CpuAvx2, false,
+     {1, 32, kSupportedBlockSizeMask, kAvx2StageOperations, kAvx2StageValues, true, true}},
 #endif
 };
 

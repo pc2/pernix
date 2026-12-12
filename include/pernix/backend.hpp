@@ -18,6 +18,7 @@ enum class Backend : u8 {
 namespace backend {
 struct Scalar {};
 struct BMI2 {};
+struct AVX2 {};
 }  // namespace backend
 
 namespace internal::dispatch_registry {

@@ -19,6 +19,30 @@
 
 namespace pernix::benchmarks {
 template <typename FloatT>
+const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions(const BenchmarkCase& benchmark_case) noexcept {
+    using StageBackend = pernix::internal::dispatch_registry::StageBackend;
+    if (benchmark_case.stage_backend == nullptr)
+        return pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes);
+    if (benchmark_case.stage_backend->backend == StageBackend::X86Bmi2)
+        return pipeline_support::select_staged_pipeline<FloatT, backend::BMI2, backend::BMI2>(benchmark_case.bit_width,
+                                                                                              benchmark_case.block_bytes);
+    if (benchmark_case.stage_backend->backend == StageBackend::X86Avx2) {
+        if (benchmark_case.stage_backend_secondary == nullptr ||
+            benchmark_case.stage_backend_secondary->backend == StageBackend::Scalar) {
+            return pipeline_support::select_staged_pipeline<FloatT, backend::Scalar, backend::Scalar,
+                                                              backend::AVX2, backend::AVX2>(benchmark_case.bit_width,
+                                                                                             benchmark_case.block_bytes);
+        }
+        if (benchmark_case.stage_backend_secondary->backend == StageBackend::X86Bmi2) {
+            return pipeline_support::select_staged_pipeline<FloatT, backend::BMI2, backend::BMI2,
+                                                              backend::AVX2, backend::AVX2>(benchmark_case.bit_width,
+                                                                                             benchmark_case.block_bytes);
+        }
+    }
+    return nullptr;
+}
+
+template <typename FloatT>
 void run_staged_compress(benchmark::State& state, const BenchmarkCase& benchmark_case) {
     static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
     const auto workload = case_workload<FloatT>(benchmark_case);
@@ -35,11 +59,7 @@ void run_staged_compress(benchmark::State& state, const BenchmarkCase& benchmark
     }
 
     const FloatT inverse_scale = static_cast<FloatT>(validation::signed_maximum(benchmark_case.bit_width));
-    const auto* functions = benchmark_case.stage_backend == nullptr
-                                ? pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes)
-                                : pipeline_support::select_staged_pipeline<FloatT, backend::BMI2,
-                                                                           backend::BMI2>(benchmark_case.bit_width,
-                                                                                          benchmark_case.block_bytes);
+    const auto* functions = select_staged_functions<FloatT>(benchmark_case);
     if (functions == nullptr) {
         state.SkipWithError("staged compression selector returned no functions");
         return;
@@ -101,11 +121,7 @@ void run_staged_decompress(benchmark::State& state, const BenchmarkCase& benchma
 
     const bool sign_values = benchmark_case.sign_mode == validation::SignMode::Signed;
     const FloatT scale     = FloatT{1} / static_cast<FloatT>(validation::signed_maximum(benchmark_case.bit_width));
-    const auto* functions = benchmark_case.stage_backend == nullptr
-                                ? pipeline_support::select_staged_pipeline<FloatT>(benchmark_case.bit_width, benchmark_case.block_bytes)
-                                : pipeline_support::select_staged_pipeline<FloatT, backend::BMI2,
-                                                                           backend::BMI2>(benchmark_case.bit_width,
-                                                                                          benchmark_case.block_bytes);
+    const auto* functions = select_staged_functions<FloatT>(benchmark_case);
     if (functions == nullptr) {
         state.SkipWithError("staged decompression selector returned no functions");
         return;

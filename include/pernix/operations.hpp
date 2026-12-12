@@ -3,6 +3,7 @@
 
 #include <pernix/backend/scalar.hpp>
 #include <pernix/backend/bmi2.hpp>
+#include <pernix/backend/avx2.hpp>
 #include <pernix/execution.hpp>
 
 #include <span>
@@ -28,6 +29,7 @@ public:
                                   execution::Report* report = nullptr) {
         if (!detail::is_valid_scale(inverse_scale) || output.size() < input.size() ||
             detail::spans_overlap(input, output.first(input.size()))) return PERNIX_STATUS_INVALID_ARGUMENT;
+        if (!detail::backend_available<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         if constexpr (execution::is_openmp_policy_v<Policy>)
             if (!detail::backend_parallel_safe<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         return execution::execute_ranges(policy, input.size(), sizeof(FloatT), [&](const execution::Range range) {
@@ -58,6 +60,7 @@ public:
                                     const Policy policy, execution::Report* report = nullptr) {
         if (!detail::is_valid_scale(scale) || output.size() < input.size() ||
             detail::spans_overlap(input, output.first(input.size()))) return PERNIX_STATUS_INVALID_ARGUMENT;
+        if (!detail::backend_available<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         if constexpr (execution::is_openmp_policy_v<Policy>)
             if (!detail::backend_parallel_safe<BackendTag>()) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         return execution::execute_ranges(policy, input.size(), sizeof(IntegerT), [&](const execution::Range range) {

@@ -35,6 +35,25 @@ if avx2_enabled
   backend_targets += [avx2_target]
   backend_definitions += ['-DPERNIX_BUILD_X86_AVX2=1']
   compiled_backends += ['x86-avx2']
+
+  avx2_stage_fp_args = cpp_compiler.get_id() == 'msvc' ? ['/fp:strict'] : ['-ffp-contract=off', '-fno-lto']
+  avx2_stage_cpp_args = common_cpp_args + [
+    '-DPERNIX_BUILD_X86_AVX2_STAGES=1', '-DPERNIX_BUILD_X86_AVX2_STAGE_OBJECT=1', avx2_flag,
+  ] + avx2_stage_fp_args
+  if get_option('default_library') != 'static'
+    avx2_stage_cpp_args += ['-DPERNIX_SHARED=1']
+  endif
+  avx2_stage_target = static_library(
+    '_pernix_x86_avx2_stages',
+    files('avx2/stage.cpp'),
+    include_directories: project_include,
+    cpp_args: avx2_stage_cpp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx2_stage_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX2_STAGES=1']
+  compiled_backends += ['x86-avx2-stage']
 endif
 
 bmi2_option = get_option('x86_bmi2')

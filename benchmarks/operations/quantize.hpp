@@ -20,7 +20,10 @@ template <typename FloatT>
 void run_quantize(benchmark::State& state, const BenchmarkCase benchmark_case) {
     static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
     const auto workload = case_workload<FloatT>(benchmark_case);
-    const auto* stages  = stage_support::select_quantize<FloatT>(benchmark_case.bit_width);
+    const auto* stages = benchmark_case.stage_backend != nullptr &&
+                                 benchmark_case.stage_backend->backend == internal::dispatch_registry::StageBackend::X86Avx2
+                             ? stage_support::select_quantize<FloatT, backend::AVX2>(benchmark_case.bit_width)
+                             : stage_support::select_quantize<FloatT>(benchmark_case.bit_width);
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {
         state.SkipWithError("invalid quantization benchmark workload");
         return;

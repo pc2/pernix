@@ -56,10 +56,12 @@ BMI2_MODERNIZATION_REPORT.txt.
 
 The root AGENTS.md is local, ignored by .git/info/exclude, and untracked. It
 states that README.md files are the only Markdown files allowed in history and
-that AGENTS.md must remain local. Every audited ref was already compliant, so
-no local rewrite or force-push was needed. Goal 05b remains a local feature
-branch. The local signed modernization/goal-05b tag identifies the completed
-feature and report; it is not pushed.
+that AGENTS.md must remain local. The user authorized local history rewrites
+and a force-push if cleanup was needed. Every audited local and live origin
+ref was already compliant, so no commit IDs needed rewriting and no force-push
+was sent. Goal 05b remains a local feature branch. The local signed
+modernization/goal-05b tag identifies the completed feature and report; it is
+not pushed.
 
 The implementation commit is signed with the configured ED25519 SSH key. The
 report commit and Goal 05b tag are also signed. The final git fsck --full and
@@ -79,6 +81,9 @@ reference audits passed.
 - Runtime availability is read from the shared stage registry. The CpuAvx2
   requirement checks the CPU feature and the OS-enabled AVX state, including
   OSXSAVE/XCR0. The independent stage does not require BMI2.
+- AVX2 usability is factored into a pure CPU-state predicate requiring the
+  AVX2 instruction bit, OSXSAVE, AVX, and both XMM/YMM XCR0 state bits. Synthetic
+  tests cover missing OS state without executing AVX2 instructions.
 - The shared registry advertises AVX2 quantize/dequantize value operations and
   thread safety. The old fused AVX2 and AVX2/BMI2 codecs remain registered.
 - Mixed staged pipelines include AVX2 quantization followed by Scalar packing,
@@ -125,14 +130,34 @@ Dequantization
   matched the scalar reference for all four rounding modes and all widths.
 - The f32 loop processes two 8-lane vectors per iteration; f64 processes two
   4-lane vectors. A scalar tail handles arbitrary lengths.
+- Tests exercised representative subnormal inputs with all four combinations
+  of MXCSR FTZ and DAZ enabled/disabled. The backend left both control bits as
+  configured; the test restored the original MXCSR value. AVX2 follows the
+  active environment, so applications that enable FTZ/DAZ can observe their
+  effects on subnormal arithmetic.
+- Floating-point exception flags are not claimed to match scalar execution.
+  SIMD comparisons, conversions, and vector grouping can raise flags
+  differently. The existing OpenMP contract also does not collect flags raised
+  on worker threads.
 
 Exceptional values, boundaries, and memory
 
-- Tests cover NaN, both infinities, exact and neighboring saturation limits,
-  width 1, all widths 1 through 32, signed quantized endpoints, and raw u32
-  values through UINT32_MAX.
-- Tests cover unaligned inputs and outputs, tails at non-vector lengths,
-  exact-sized spans, prefix/suffix canaries, and undersized-output errors.
+- Tests cover positive and negative zero, finite integers, halfway and adjacent
+  values, NaN, both infinities, subnormals, multiplication overflow, exact and
+  neighboring saturation limits, width 1, and all widths 1 through 32. Widths
+  25 through 32 include values around powers of two from 2^24 through 2^31,
+  signed endpoints, and adjacent representable float values.
+- Signed and unsigned dequantization covers f32/f64 and all widths. Raw u32
+  inputs include 0xffffff00, values around powers of two and f32 precision
+  transitions, INT32_MAX, both signed-boundary bit patterns, and UINT32_MAX.
+- Tests cover exact-sized and unaligned spans with prefix/suffix canaries.
+  Quantize and dequantize tails include lengths 0, 1, 2, 3, 4, 5, 7, 8, 9,
+  15, 16, 17, 31, 32, 33, 63, 64, and 65. Undersized-output errors preserve
+  the output. No guard-page test was run.
+- Mixed compression and decompression exercise all 32 widths, block sizes
+  64/128/256/512/1024, and both float types. Byte outputs are compared across
+  Scalar+Scalar, AVX2+Scalar, Scalar+BMI2, and AVX2+BMI2. Decoded values cover
+  both sign modes for Scalar/BMI2 unpacking with Scalar/AVX2 dequantization.
 - Invalid scale or output size returns before output writes. Policy calls for
   an unavailable backend return UNSUPPORTED_IMPLEMENTATION.
 
@@ -428,7 +453,7 @@ avx2-mixed-pipelines-final.json.
 8. Correctness and validation
 -----------------------------
 
-Meson groups and individual GoogleTest cases
+Previously recorded Meson groups and individual GoogleTest cases
 
 The individual counts below come from Meson's JUnit logs. Skips are expected
 optional-backend, unsupported legacy-configuration, or disabled-OpenMP cases;
@@ -444,13 +469,19 @@ they are not failures.
   GCC LTO Release static, AVX2, BMI2 disabled             7   1302     988      314       0
   GCC Fortran Release static, examples enabled           12   1307    1092      215       0
 
-The new Avx2StageTest suite contains seven tests. GCC Release passed all seven:
-registry capability, unsupported uncompiled stage, all-width quantization and
-rounding, full-range signed/unsigned dequantization, Scalar/BMI2 mixed stages,
-OpenMP equivalence under all rounding modes, and unavailable-policy behavior.
-The Clang Release run also passed its complete 7-group suite. No guard-page
-test was run; exact-span canaries and the sanitizer build supplied the executed
-memory-boundary checks.
+The original Avx2StageTest suite contained seven tests and passed under GCC and
+Clang Release. The expanded suite has twelve tests and adds independent
+expected-value checks, full-width dequantization, all-layout mixed pipelines,
+exact tail lengths, FTZ/DAZ inspection, capability-state checks, and
+concurrent/parallel policy coverage. All twelve tests passed in both a GCC
+Release shared AVX2+BMI2 build and a GCC Release shared AVX2-only build with
+BMI2 disabled. The library was built with Release optimization; the expanded
+test client was compiled at -O0 to keep temporary compiler output off the
+quota-limited /tmp filesystem. The AVX2-only run exercised unsupported BMI2
+mixed-pipeline calls and confirmed that neither packed nor decoded output was
+  modified. The same twelve-test AVX2-only subset also passed in a Debug
+  ASan+UBSan build. No guard-page test was run; exact-span canaries and both
+  sanitizer runs supplied the executed memory-boundary checks.
 
 Other validation
 
@@ -474,6 +505,10 @@ Other validation
 - Installed execution consumers linked and ran against both the shared GCC
   library and the static AVX2-only/BMI2-disabled library. The consumer included
   typed AVX2 quantize/dequantize and compiled without -mavx2.
+- The README's typed C++ example compiled and ran against the Release shared
+  library without -mavx2. It covers AVX2 quantization, signed and unsigned
+  dequantization, AVX2+Scalar compression, AVX2+BMI2 compression, and
+  BMI2+AVX2 decompression.
 - Legacy fused AVX2 and AVX2/BMI2 tests remain in the GCC combined build and
   passed. OpenMP-enabled and OpenMP-disabled builds both passed.
 - The CI workflow YAML parsed successfully with PyYAML. Hosted GitHub Actions
@@ -520,6 +555,35 @@ Use the following paths on this host:
 
   ROOT=/home/woobb/pernix
   CACHE=/home/woobb/.cache/pernix/avx2-quantization
+
+Expanded AVX2-only correctness subset, including unavailable-BMI2 pipeline
+checks (the Release library uses the normal build; the test client uses -O0):
+
+  BUILD="$ROOT/.goal05b-avx2-only-build"
+  meson setup --wrap-mode=nofallback "$BUILD" "$ROOT" \
+    -Dtests=disabled -Dbenchmarks=disabled -Dx86_avx2=enabled \
+    -Dx86_bmi2=disabled -Dopenmp=enabled -Dfortran=disabled \
+    -Ddefault_library=shared -Dbuildtype=release -Dwerror=true
+  TMPDIR="$ROOT" ninja -C "$BUILD" -j2
+  mkdir -p "$BUILD/tests"
+  TMPDIR="$ROOT" c++ -std=c++20 -O0 -fopenmp -pthread \
+    -D_GLIBCXX_ASSERTIONS=1 -D_FILE_OFFSET_BITS=64 -DGTEST_HAS_PTHREAD=1 \
+    -DPERNIX_USE_COMPILED_LIB=1 -DPERNIX_SHARED=1 \
+    -DPERNIX_BUILD_X86_AVX2=1 -DPERNIX_BUILD_X86_AVX2_STAGES=1 \
+    -DPERNIX_TEST_BLOCK_SIZE=64 -I"$ROOT/tests" -I"$ROOT/tests/include" \
+    -I"$ROOT/include" -I"$ROOT" -c "$ROOT/tests/avx2_stage_tests.cpp" \
+    -o "$BUILD/tests/avx2-stage-tests-o0.o"
+  c++ -fopenmp "$BUILD/tests/avx2-stage-tests-o0.o" \
+    -L"$BUILD/src" -lpernix -lgtest_main -lgtest -pthread \
+    -Wl,-rpath,"$BUILD/src" -o "$BUILD/tests/avx2-stage-only-tests"
+  "$BUILD/tests/avx2-stage-only-tests" --gtest_filter='Avx2StageTest.*'
+
+For the combined AVX2+BMI2 case, change `-Dx86_bmi2=disabled` to `enabled`
+and add `-DPERNIX_BUILD_X86_BMI2_STAGES=1 -DPERNIX_BUILD_X86_BMI2=1` when
+compiling the test client. For ASan+UBSan, use build options
+`-Dbuildtype=debug` and `-Db_sanitize=address,undefined`, and add
+`-fsanitize=address,undefined -fno-omit-frame-pointer` to the test-client
+compile and link commands.
 
 GCC Release shared build with AVX2, BMI2, tests, benchmarks, and OpenMP:
 
@@ -696,7 +760,7 @@ Installed consumer validation:
   Integration branch: dev/modernization
   Integration SHA:    7c2d0e07f6debb46a33101f4524a325a3abdc842
   Feature branch:     feat/simd-avx2-quantization
-  Feature source SHA: 35aa574c1dab984399dc0575b89edcfdcd36d0e8
+  Feature source SHA: a704dbbba29676a75e2f3228e002838ee629d873
   Feature base:       7c2d0e07f6debb46a33101f4524a325a3abdc842
   Goal 05a tag:       modernization/goal-05a (signed, verified)
   Goal 05b tag:       modernization/goal-05b (local, signed)

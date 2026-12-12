@@ -140,6 +140,71 @@ arbitrary span lengths use scalar tails after the vectorized main loop. Its quan
 Scalar or BMI2 packing and unpacking stages. The AVX2 stage does not add packing or unpacking operations, and the legacy
 `pernix::Backend::X86Avx2` fused codec remains available independently.
 
+### Independent AVX2 stage example
+
+Enable the compiled stages with `-Dx86_avx2=enabled`; add `-Dx86_bmi2=enabled` for the BMI2 composition. Consumers link
+the compiled PERNIX library and do not need `-mavx2`. Each operation returns a status so applications can handle an
+unavailable runtime backend. This complete C++ example demonstrates direct signed and unsigned stages, AVX2 quantization
+with Scalar packing, and AVX2 quantization with BMI2 packing followed by BMI2 unpacking and AVX2 dequantization.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+int main() {
+    constexpr unsigned bits = 12;
+    constexpr std::size_t block_bytes = 64;
+    constexpr std::size_t values = block_bytes * 8 / bits;
+    constexpr float inverse_scale = 16.0F;
+    constexpr float scale = 1.0F / inverse_scale;
+
+    std::array<float, values> input{};
+    for (std::size_t i = 0; i < values; ++i) input[i] = static_cast<float>(i) / 8.0F - 2.0F;
+
+    std::array<std::int32_t, values> quantized{};
+    std::array<std::uint32_t, values> raw{};
+    std::array<float, values> signed_values{}, unsigned_values{};
+
+    using Avx2Quantizer = pernix::Quantizer<pernix::backend::AVX2, bits, float>;
+    if (const auto status = Avx2Quantizer::quantize(input, inverse_scale, quantized);
+        status == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) return 0;
+    else if (status != PERNIX_STATUS_OK) return 1;
+
+    if (pernix::Dequantizer<pernix::backend::AVX2, bits, float>::dequantize<std::int32_t>(
+            quantized, scale, signed_values) != PERNIX_STATUS_OK) return 2;
+
+    raw.fill(std::numeric_limits<std::uint32_t>::max());
+    if (pernix::Dequantizer<pernix::backend::AVX2, bits, float>::dequantize<std::uint32_t>(
+            raw, scale, unsigned_values) != PERNIX_STATUS_OK) return 3;
+
+    std::array<std::uint8_t, block_bytes> scalar_packed{}, bmi2_packed{};
+    using Avx2ScalarCompressor = pernix::StagedCompressor<
+        pernix::backend::AVX2, pernix::backend::Scalar,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+        bits, block_bytes, float>;
+    if (Avx2ScalarCompressor::compress(input, inverse_scale, scalar_packed) != PERNIX_STATUS_OK) return 4;
+
+    using Avx2Bmi2Compressor = pernix::StagedCompressor<
+        pernix::backend::AVX2, pernix::backend::BMI2,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+        bits, block_bytes, float>;
+    const auto bmi2_status = Avx2Bmi2Compressor::compress(input, inverse_scale, bmi2_packed);
+    if (bmi2_status == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) return 0;
+    if (bmi2_status != PERNIX_STATUS_OK) return 5;
+
+    using Bmi2Avx2Decompressor = pernix::StagedDecompressor<
+        pernix::backend::BMI2, pernix::backend::AVX2,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy,
+        bits, block_bytes, float>;
+    std::array<float, values> restored{};
+    return Bmi2Avx2Decompressor::decompress(bmi2_packed, scale, restored, true) == PERNIX_STATUS_OK ? 0 : 6;
+}
+```
+
 ## Execution policies
 
 Existing calls remain sequential. `pernix::execution::Sequential` explicitly selects the same execution strategy;

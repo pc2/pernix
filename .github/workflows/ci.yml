@@ -366,7 +366,7 @@ jobs:
       - name: List benchmark cases
         run: |
           build-bench/benchmarks/pernix-bench \
-            --pernix-suite=smoke --pernix-bits=1,9,12,24,25,31,32 --pernix-sizes=4096 \
+            --pernix-suite=smoke --pernix-bits=1,4,8,9,12,16,17,24,25,31,32 --pernix-sizes=4096 \
             --benchmark_list_tests=true > "$RUNNER_TEMP/pernix-benchmark-list.txt"
           grep -q '^cpu/scalar/compress/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
           grep -q '^cpu/scalar/decompress/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
@@ -380,6 +380,11 @@ jobs:
           if [[ "${{ matrix.avx2 }}" == "enabled" ]]; then
             grep -q '^cpu/x86-avx2/quantize/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
             grep -q '^cpu/x86-avx2/dequantize/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+            grep -q '^cpu/x86-avx2/pack/kernel/i32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+            grep -q '^cpu/x86-avx2/pack/kernel/u32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+            grep -q '^cpu/x86-avx2/unpack/kernel/u32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+            grep -q '^cpu/x86-avx2+x86-avx2/compress/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
+            grep -q '^cpu/x86-avx2+x86-avx2/decompress/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
             grep -q '^cpu/x86-avx2+scalar/compress/kernel/f32/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
             grep -q '^cpu/scalar+x86-avx2/decompress/kernel/f32/signed/' "$RUNNER_TEMP/pernix-benchmark-list.txt"
             if [[ "${{ matrix.bmi2 }}" == "enabled" ]]; then
@@ -402,7 +407,7 @@ jobs:
             thread_args=(--pernix-threads=1,2)
           fi
           build-bench/benchmarks/pernix-bench \
-            --pernix-suite=smoke --pernix-bits=1,9,12,24,25,31,32 --pernix-sizes=4096 "${thread_args[@]}" \
+            --pernix-suite=smoke --pernix-bits=1,4,8,9,12,16,17,24,25,31,32 --pernix-sizes=4096 "${thread_args[@]}" \
             --benchmark_min_time=0.001s --benchmark_repetitions=1 \
             --benchmark_filter='.*' \
             --benchmark_out="$RUNNER_TEMP/pernix-benchmark.json" --benchmark_out_format=json

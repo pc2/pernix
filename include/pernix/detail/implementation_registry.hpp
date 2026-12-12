@@ -244,8 +244,8 @@ inline constexpr u8 kScalarStageOperations = StageQuantization | StageDequantiza
 inline constexpr u8 kScalarStageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32 | StagePackedBytes;
 inline constexpr u8 kBmi2StageOperations = StagePacking | StageUnpacking;
 inline constexpr u8 kBmi2StageValues = StageSignedI32 | StageRawU32 | StagePackedBytes;
-inline constexpr u8 kAvx2StageOperations = StageQuantization | StageDequantization;
-inline constexpr u8 kAvx2StageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32;
+inline constexpr u8 kAvx2StageOperations   = StageQuantization | StageDequantization | StagePacking | StageUnpacking;
+inline constexpr u8 kAvx2StageValues       = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32 | StagePackedBytes;
 
 inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
     {StageBackend::Scalar, "scalar", 0U, true,

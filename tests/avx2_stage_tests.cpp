@@ -426,7 +426,9 @@ TEST(Avx2StageTest, RegistryRequiresAvx2AndAdvertisesTypedOperations) {
     EXPECT_TRUE(descriptor->compiled);
     EXPECT_TRUE(supports_stage_operation(*descriptor, StageQuantization, 32, 64, StageFloat32, true, true));
     EXPECT_TRUE(supports_stage_operation(*descriptor, StageDequantization, 1, 1024, StageRawU32, true, true));
-    EXPECT_FALSE(supports_stage_operation(*descriptor, StagePacking, 12, 64, StageRawU32));
+    EXPECT_TRUE(supports_stage_operation(*descriptor, StagePacking, 12, 64, StageRawU32));
+    EXPECT_TRUE(supports_stage_operation(*descriptor, StagePacking, 32, 1024, StageSignedI32, true, true));
+    EXPECT_TRUE(supports_stage_operation(*descriptor, StageUnpacking, 1, 64, StagePackedBytes));
     pernix::internal::CpuFeatures avx2_only{};
     avx2_only.avx2 = true;
     EXPECT_TRUE(stage_runtime_supported(*descriptor, avx2_only));

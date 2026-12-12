@@ -38,6 +38,10 @@ const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions
                                                               backend::AVX2, backend::AVX2>(benchmark_case.bit_width,
                                                                                              benchmark_case.block_bytes);
         }
+        if (benchmark_case.stage_backend_secondary->backend == StageBackend::X86Avx2) {
+            return pipeline_support::select_staged_pipeline<FloatT, backend::AVX2, backend::AVX2, backend::AVX2, backend::AVX2>(
+                benchmark_case.bit_width, benchmark_case.block_bytes);
+        }
     }
     return nullptr;
 }

@@ -39,9 +39,10 @@ decompression treats it as unsigned. Width one preserves the scalar format's spe
 modes.
 
 The scalar backend packs and unpacks with a portable word-at-a-time bitstream reader and writer. The serialized block
-is not a native integer dump. Existing SIMD backends remain limited to the widths and layouts their kernels support.
-Automatic dispatch falls back to scalar for widths 25–32. An explicit SIMD request for an unsupported or unsafe
-configuration returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
+is not a native integer dump. Fused SIMD codecs remain limited to the widths and layouts their kernels support;
+automatic fused dispatch falls back to scalar for widths 25–32. The independent BMI2 and AVX2 stage APIs support all
+widths 1–32 and all five block sizes. An explicit SIMD request for an unavailable configuration returns
+`PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
 
 ## Quantization And Scale
 
@@ -132,20 +133,30 @@ microarchitectures, so use the registered pack/unpack benchmarks before choosing
 `pernix::Backend::X86Bmi2` dispatcher backend remains the fused codec implementation and still requires both AVX2 and
 BMI2.
 
-On x86-64 builds with `-Dx86_avx2=enabled` (or `auto` when supported), `pernix::backend::AVX2` provides independent,
-vectorized quantization and dequantization for float32 and float64. It supports widths 1–32, signed int32 inputs, and the
-full uint32 range for dequantization. The stage target requires AVX2 and operating-system XMM/YMM state support, but does
-not require BMI2. It preserves the scalar rounding, saturation, NaN, infinity, scale validation, and width-one behavior;
-arbitrary span lengths use scalar tails after the vectorized main loop. Its quantizer and dequantizer can be composed with
-Scalar or BMI2 packing and unpacking stages. The AVX2 stage does not add packing or unpacking operations, and the legacy
-`pernix::Backend::X86Avx2` fused codec remains available independently.
+On x86-64 builds with `-Dx86_avx2=enabled` (or `auto` when supported), `pernix::backend::AVX2` provides independent
+quantization, dequantization, packing, and unpacking stages. The floating-point stages support float32 and float64;
+integer packing supports signed int32 and raw uint32 inputs, and unpacking returns raw uint32 values. Every stage supports
+widths 1–32, block sizes 64, 128, 256, 512, and 1024 bytes, single blocks, and native multi-block calls. The AVX2 target
+requires AVX2 and operating-system XMM/YMM state support, but does not require BMI2 or consumer-side `-mavx2` flags.
+
+Integer stages use compile-time bit offsets and AVX2 variable shifts for irregular widths, with byte-aligned paths for
+8, 16, 24, and 32 bits. Groups of eight values are processed at a time. Packing widths 17–31 (except the byte-aligned
+24-bit path) permute source lanes so the eight destination words are assembled in parallel from up to three values;
+smaller irregular widths assemble each destination word from the value lanes. Final partial groups use bounded scalar
+code. Loads accept unaligned input, stores write only the requested block bytes, and unused tail bits and bytes are
+zeroed. Signed packing keeps the low `N` two's-complement bits; raw packing masks high bits to `N` bits; unpacking
+never sign-extends. The 16-bit path biases values before signed narrowing so saturation exactly reproduces unsigned raw bits.
+The existing AVX2 quantizer preserves scalar rounding, saturation, NaN, infinity, scale validation, and width-one
+behavior. All four stages compose through the existing generic staged pipelines, including AVX2+AVX2, Scalar+AVX2,
+AVX2+Scalar, AVX2+BMI2, and BMI2+AVX2 combinations. Sequential and optional OpenMP policies use the production batch
+executor. The legacy `pernix::Backend::X86Avx2` fused codec remains available independently.
 
 ### Independent AVX2 stage example
 
-Enable the compiled stages with `-Dx86_avx2=enabled`; add `-Dx86_bmi2=enabled` for the BMI2 composition. Consumers link
-the compiled PERNIX library and do not need `-mavx2`. Each operation returns a status so applications can handle an
-unavailable runtime backend. This complete C++ example demonstrates direct signed and unsigned stages, AVX2 quantization
-with Scalar packing, and AVX2 quantization with BMI2 packing followed by BMI2 unpacking and AVX2 dequantization.
+Enable the compiled stages with `-Dx86_avx2=enabled -Dx86_bmi2=disabled`; consumers link the compiled PERNIX library
+and do not need `-mavx2`. Each operation returns a status so applications can handle an unavailable runtime backend.
+This C++ example demonstrates signed and raw AVX2 packing, raw AVX2 unpacking, complete AVX2 pipelines, Scalar+AVX2
+compression, AVX2+Scalar decompression, and optional BMI2 mixed stages.
 
 ```cpp
 #include <pernix/pernix.hpp>
@@ -181,27 +192,77 @@ int main() {
     if (pernix::Dequantizer<pernix::backend::AVX2, bits, float>::dequantize<std::uint32_t>(
             raw, scale, unsigned_values) != PERNIX_STATUS_OK) return 3;
 
-    std::array<std::uint8_t, block_bytes> scalar_packed{}, bmi2_packed{};
-    using Avx2ScalarCompressor = pernix::StagedCompressor<
-        pernix::backend::AVX2, pernix::backend::Scalar,
+    std::array<std::uint8_t, block_bytes> avx2_signed_packed{}, avx2_raw_packed{};
+    using Avx2SignedPacker = pernix::Packer<pernix::backend::AVX2, bits, block_bytes, std::int32_t>;
+    using Avx2RawPacker = pernix::Packer<pernix::backend::AVX2, bits, block_bytes, std::uint32_t>;
+    if (Avx2SignedPacker::pack(quantized, avx2_signed_packed) != PERNIX_STATUS_OK) return 4;
+    if (Avx2RawPacker::pack(raw, avx2_raw_packed) != PERNIX_STATUS_OK) return 5;
+
+    std::array<std::uint32_t, values> unpacked{};
+    if (pernix::Unpacker<pernix::backend::AVX2, bits, block_bytes>::unpack(
+            avx2_raw_packed, unpacked) != PERNIX_STATUS_OK) return 6;
+    constexpr std::uint32_t raw_mask = (std::uint32_t{1} << bits) - 1U;
+    for (std::size_t i = 0; i < values; ++i) if (unpacked[i] != (raw[i] & raw_mask)) return 13;
+
+    std::array<std::uint8_t, block_bytes> avx2_packed{}, scalar_avx2_packed{};
+    using Avx2Avx2Compressor = pernix::StagedCompressor<
+        pernix::backend::AVX2, pernix::backend::AVX2,
         pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
         bits, block_bytes, float>;
-    if (Avx2ScalarCompressor::compress(input, inverse_scale, scalar_packed) != PERNIX_STATUS_OK) return 4;
+    if (Avx2Avx2Compressor::compress(input, inverse_scale, avx2_packed) != PERNIX_STATUS_OK) return 7;
 
+    using ScalarAvx2Compressor = pernix::StagedCompressor<
+        pernix::backend::Scalar, pernix::backend::AVX2,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+        bits, block_bytes, float>;
+    if (ScalarAvx2Compressor::compress(input, inverse_scale, scalar_avx2_packed) != PERNIX_STATUS_OK) return 8;
+
+    std::array<std::uint8_t, block_bytes> scalar_packed{};
+    using ScalarCompressor = pernix::StagedCompressor<
+        pernix::backend::Scalar, pernix::backend::Scalar,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+        bits, block_bytes, float>;
+    if (ScalarCompressor::compress(input, inverse_scale, scalar_packed) != PERNIX_STATUS_OK) return 14;
+    if (avx2_packed != scalar_packed || scalar_avx2_packed != scalar_packed) return 15;
+
+    std::array<float, values> avx2_restored{}, mixed_restored{};
+    using Avx2Avx2Decompressor = pernix::StagedDecompressor<
+        pernix::backend::AVX2, pernix::backend::AVX2,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy,
+        bits, block_bytes, float>;
+    if (Avx2Avx2Decompressor::decompress(avx2_packed, scale, avx2_restored, true) != PERNIX_STATUS_OK) return 9;
+
+    using Avx2ScalarDecompressor = pernix::StagedDecompressor<
+        pernix::backend::AVX2, pernix::backend::Scalar,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy,
+        bits, block_bytes, float>;
+    if (Avx2ScalarDecompressor::decompress(avx2_packed, scale, mixed_restored, true) != PERNIX_STATUS_OK) return 10;
+    std::array<float, values> scalar_restored{};
+    using ScalarDecompressor = pernix::StagedDecompressor<
+        pernix::backend::Scalar, pernix::backend::Scalar,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy,
+        bits, block_bytes, float>;
+    if (ScalarDecompressor::decompress(scalar_packed, scale, scalar_restored, true) != PERNIX_STATUS_OK) return 16;
+    if (avx2_restored != scalar_restored || mixed_restored != scalar_restored) return 17;
+
+    std::array<std::uint8_t, block_bytes> bmi2_packed{};
     using Avx2Bmi2Compressor = pernix::StagedCompressor<
         pernix::backend::AVX2, pernix::backend::BMI2,
         pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
         bits, block_bytes, float>;
     const auto bmi2_status = Avx2Bmi2Compressor::compress(input, inverse_scale, bmi2_packed);
-    if (bmi2_status == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) return 0;
-    if (bmi2_status != PERNIX_STATUS_OK) return 5;
+
+    if (bmi2_status != PERNIX_STATUS_OK && bmi2_status != PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) return 11;
 
     using Bmi2Avx2Decompressor = pernix::StagedDecompressor<
         pernix::backend::BMI2, pernix::backend::AVX2,
         pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy,
         bits, block_bytes, float>;
-    std::array<float, values> restored{};
-    return Bmi2Avx2Decompressor::decompress(bmi2_packed, scale, restored, true) == PERNIX_STATUS_OK ? 0 : 6;
+    if (bmi2_status == PERNIX_STATUS_OK) {
+        std::array<float, values> restored{};
+        if (Bmi2Avx2Decompressor::decompress(bmi2_packed, scale, restored, true) != PERNIX_STATUS_OK) return 12;
+    }
+    return 0;
 }
 ```
 
@@ -245,13 +306,13 @@ inside an existing OpenMP region executes its assigned workload sequentially, in
 not change OpenMP global settings. `OMP_NUM_THREADS`, `OMP_PROC_BIND`, `OMP_PLACES`, `OMP_THREAD_LIMIT`, and
 `OMP_DYNAMIC` remain under the caller's control.
 
-The independent BMI2 packer and unpacker use these same policy overloads. For example,
+The independent BMI2 packer and unpacker use these same policy overloads. The independent AVX2 quantization,
+dequantization, packing, and unpacking stages expose the same policy overloads. For example,
 `pernix::Packer<pernix::backend::BMI2, 12, 64, i32>::pack_blocks(...)` and
 `pernix::Unpacker<pernix::backend::BMI2, 12, 64>::unpack_blocks(...)` share the production sequential, forced OpenMP,
 and automatic small-workload fallback behavior. Mixed scalar/BMI2 pipelines inherit those policies without a BMI2-specific
-executor. Independent AVX2 quantization and dequantization use the same policy overloads and can be composed before or
-after Scalar and BMI2 pack/unpack stages through `StagedCompressor` and `StagedDecompressor`; the fused `X86Bmi2`
-dispatcher remains a separate codec.
+executor. AVX2 stages compose with one another or with Scalar and BMI2 stages through `StagedCompressor` and
+`StagedDecompressor`; the fused `X86Bmi2` dispatcher remains a separate codec.
 
 Parallel operations require nonoverlapping input and output buffers and validate the whole workload before launching
 workers. Workers process contiguous complete blocks or value ranges; staged buffers are private. A worker error is
@@ -356,9 +417,9 @@ sequential `std::for_each_n` by default. Defining
 that execution policy; Meson does not set this macro. This legacy backend is separate from the explicit sequential and
 OpenMP execution policies documented above.
 
-The independent BMI2 packing/unpacking stage is listed in the C++ stage registry, not as a fused dispatcher backend.
-Its capability requirement is BMI2 alone. The older `PERNIX_BACKEND_X86_BMI2` enum continues to identify the fused
-AVX2+BMI2 codec.
+The independent BMI2 and AVX2 stages are listed in the C++ stage registry, not as fused dispatcher backends. BMI2
+packing requires BMI2 alone; AVX2 stages require AVX2 and OS XMM/YMM state support, without BMI2. The older
+`PERNIX_BACKEND_X86_BMI2` enum continues to identify the fused AVX2+BMI2 codec.
 
 ## C++ Example
 
@@ -556,6 +617,9 @@ meson setup build-isa -Dx86_avx2=enabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=di
 
 # Build the independent BMI2 packing/unpacking stage without AVX2 kernels
 meson setup build-bmi2-stages -Dx86_avx2=disabled -Dx86_bmi2=enabled
+
+# Build the independent AVX2 stages without BMI2
+meson setup build-avx2-stages -Dx86_avx2=enabled -Dx86_bmi2=disabled
 
 # Optional Fortran binding, tests, and example
 meson setup build-fortran -Dfortran=enabled -Dtests=enabled -Dexamples=true

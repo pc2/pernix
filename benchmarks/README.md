@@ -26,18 +26,18 @@ Current callable operations are:
 |---|---|---|---|---|
 | Compression | Scalar fused and staged; AVX2/BMI2 fused when safe and available | f32, f64 | Not applicable | Yes |
 | Decompression | Scalar fused and staged; AVX2/BMI2 fused when available | f32, f64 | Signed, unsigned | Yes |
-| Quantization | Scalar | f32, f64 | Not applicable | Whole span |
-| Dequantization | Scalar | f32, f64 | Signed i32, unsigned u32 | Whole span |
-| Packing | Scalar and independent BMI2 stage | Signed i32, raw u32 | Not applicable | One or multiple blocks |
-| Unpacking | Scalar and independent BMI2 stage | Raw u32 | Not applicable | One or multiple blocks |
-| Mixed staged codec | Scalar quantize/dequantize with BMI2 pack/unpack | f32, f64 | Signed, unsigned decode | Yes |
+| Quantization | Scalar and independent AVX2 stage | f32, f64 | Not applicable | Whole span |
+| Dequantization | Scalar and independent AVX2 stage | f32, f64 | Signed i32, unsigned u32 | Whole span |
+| Packing | Scalar and independent BMI2 and AVX2 stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
+| Unpacking | Scalar and independent BMI2 and AVX2 stages | Raw u32 | Not applicable | One or multiple blocks |
+| Mixed staged codec | Scalar, AVX2, and BMI2 stage combinations | f32, f64 | Signed, unsigned decode | Yes |
 
 The scalar benchmark matrix covers widths 1–32, float32 and float64, signed and unsigned decode, and block sizes 64,
 128, 256, 512, and 1024 bytes. Quantize/dequantize operate on a fixed 64-byte value group, so their names omit block
-size. SIMD codec kernels remain limited to widths 1–24 and their registered layouts. Automatic dispatch selects the
-scalar backend for widths 25–32. Existing AVX2 compression has partial-store boundary cases that can write outside some
-compressed blocks; those configurations are filtered by the same per-width capability masks used by production
-dispatch.
+size. Fused SIMD codec kernels remain limited to widths 1–24 and their registered layouts. Automatic dispatch selects
+the scalar backend for widths 25–32. The independent BMI2 and AVX2 integer stages support widths 1–32 and all five
+block sizes. Existing fused AVX2 compression has partial-store boundary cases that can write outside some compressed
+blocks; those configurations are filtered by the same per-width capability masks used by production dispatch.
 
 Fused compression/decompression keeps the existing benchmark names. Staged cases add `/pipeline:staged` to the name,
 for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:single/sequential/real_time`. Staged
@@ -45,9 +45,11 @@ for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/siz
 block size, sign mode, and workload size when comparing strategies. The `single` workload reports per-block latency; a
 multi-block workload includes contiguous batch processing.
 
-Independent stage names use `cpu/x86-bmi2/pack/...` and `cpu/x86-bmi2/unpack/...`. Mixed staged codec names use
-`cpu/scalar+x86-bmi2/.../pipeline:staged/...`. Both forms share the existing workload sizes, oracle preflight, API/kernel
-modes, and sequential/OpenMP policies.
+Independent stage names use `cpu/x86-bmi2/...` and `cpu/x86-avx2/...` for quantization, dequantization, packing, and
+unpacking. AVX2 packing benchmarks cover signed `i32` and raw `u32`; AVX2 unpacking returns raw `u32`. Mixed staged
+codec names include combinations such as `cpu/x86-avx2+x86-avx2/...`, `cpu/scalar+x86-avx2/...`, and
+`cpu/x86-avx2+scalar/...`. These forms share the existing workload sizes, oracle preflight, API/kernel modes, and
+sequential/OpenMP policies.
 
 ### Adding a new implementation
 
@@ -66,11 +68,11 @@ modes, and sequential/OpenMP policies.
 Do not advertise a kernel as AVX2, BMI2, or another ISA implementation if it calls a scalar substitute. Do not mark a
 backend thread-safe unless its codec state and kernels support concurrent independent calls.
 
-The independent BMI2 stage is the current example of this extension path: its typed interfaces live in the public stage
-API, its implementation is isolated in an x86-64 target compiled with `-mbmi2`, its capability descriptor requires BMI2
-without inheriting the fused AVX2/BMI2 requirement, and the shared stage and pipeline selectors register it without a
-second benchmark loop. A future independent AVX2 quantizer can be added as another registered stage and composed through
-the existing `Pipeline` policies.
+The independent BMI2 and AVX2 stages share the typed public stage API and benchmark registration path. Their
+implementations are isolated in x86-64 targets compiled with their own ISA flags, and their capability descriptors
+require only the features each stage uses. The AVX2 integer target does not require BMI2, and the shared selectors
+register both backends without separate benchmark loops. All four AVX2 stages compose through the existing pipeline
+policies.
 
 ## Build and run
 
@@ -89,6 +91,10 @@ meson compile -C build-bench-openmp
 # Independent BMI2 packing stages without AVX2 codec kernels
 meson setup build-bmi2-stages --buildtype=release -Dbenchmarks=enabled -Dx86_avx2=disabled -Dx86_bmi2=enabled
 meson compile -C build-bmi2-stages
+
+# Independent AVX2 stages without BMI2
+meson setup build-avx2-stages --buildtype=release -Dbenchmarks=enabled -Dx86_avx2=enabled -Dx86_bmi2=disabled
+meson compile -C build-avx2-stages
 
 # Profiling-friendly build
 meson setup build-profile --buildtype=debugoptimized -Dbenchmarks=enabled -Dprofiling=true
@@ -158,8 +164,8 @@ cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:single/sequ
 ```
 
 Google Benchmark appends `/real_time` to cases using wall-clock timing. The names omit dimensions that do not affect an
-operation: compression has no sign dimension, and the fused codec operations are not duplicated as floating-point
-pack/unpack tests. Anchored example filters:
+operation: compression has no sign dimension, and floating-point compression is separate from the independent integer
+packing and unpacking stage benchmarks. Anchored example filters:
 
 ```bash
 build-bench/benchmarks/pernix-bench \
@@ -174,7 +180,7 @@ build-bench-openmp/benchmarks/pernix-bench --pernix-suite=scaling --pernix-threa
   --benchmark_filter='.*openmp.*' --benchmark_min_time=1s
 ```
 
-Independent BMI2 stage and mixed-pipeline filters use the registered stage names:
+Independent BMI2 and AVX2 stage and mixed-pipeline filters use the registered stage names:
 
 ```bash
 build-bench/benchmarks/pernix-bench --pernix-suite=full \
@@ -183,8 +189,26 @@ build-bench/benchmarks/pernix-bench --pernix-suite=full \
 build-bench/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/x86-bmi2/unpack/kernel/u32/bits:12/block:64/size:262144/sequential/real_time$'
 
+build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx2/pack/kernel/i32/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx2/pack/kernel/u32/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx2/unpack/kernel/u32/bits:12/block:64/size:262144/sequential/real_time$'
+
 build-bench/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/scalar\+x86-bmi2/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx2\+x86-avx2/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx2\+scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
+
+build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/scalar\+x86-avx2/decompress/kernel/f32/signed/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
 ```
 
 ## Workloads, timing, and metrics
@@ -242,6 +266,12 @@ perf stat -e cycles,instructions,branches,branch-misses \
   build-profile/benchmarks/pernix-bench \
   --pernix-suite=full \
   --benchmark_filter='^cpu/x86-bmi2/pack/kernel/i32/bits:12/block:64/size:262144/sequential/real_time$' \
+  --benchmark_min_time=3s
+
+perf stat -e cycles,instructions,branches,branch-misses \
+  build-profile/benchmarks/pernix-bench \
+  --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx2/pack/kernel/i32/bits:12/block:64/size:262144/sequential/real_time$' \
   --benchmark_min_time=3s
 
 perf record -g --call-graph dwarf -- \

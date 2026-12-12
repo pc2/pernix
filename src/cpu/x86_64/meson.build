@@ -45,7 +45,7 @@ if avx2_enabled
   endif
   avx2_stage_target = static_library(
     '_pernix_x86_avx2_stages',
-    files('avx2/stage.cpp'),
+    files('avx2/stage.cpp', 'avx2/packing.cpp', 'avx2/unpacking.cpp'),
     include_directories: project_include,
     cpp_args: avx2_stage_cpp_args,
     pic: true,

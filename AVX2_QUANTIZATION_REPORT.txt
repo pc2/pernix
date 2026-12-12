@@ -47,6 +47,9 @@ audit found exactly these .md paths:
   bindings/README.md
   bindings/fortran/README.md
 
+A second scan that included locally retained reflog references found this same
+five-path set and no other Markdown path.
+
 The current feature tree tracks four of those README paths; the fifth appears
 only in earlier history. No other Markdown path appears in any audited local,
 origin, or PR-head history. In particular, origin's scalar branch has no
@@ -147,6 +150,8 @@ Exceptional values, boundaries, and memory
   neighboring saturation limits, width 1, and all widths 1 through 32. Widths
   25 through 32 include values around powers of two from 2^24 through 2^31,
   signed endpoints, and adjacent representable float values.
+- Independent expected-value checks assert width-one binary semantics for both
+  f32 and f64, including zero signs, halfway values, infinities, and NaN.
 - Signed and unsigned dequantization covers f32/f64 and all widths. Raw u32
   inputs include 0xffffff00, values around powers of two and f32 precision
   transitions, INT32_MAX, both signed-boundary bit patterns, and UINT32_MAX.
@@ -760,7 +765,7 @@ Installed consumer validation:
   Integration branch: dev/modernization
   Integration SHA:    7c2d0e07f6debb46a33101f4524a325a3abdc842
   Feature branch:     feat/simd-avx2-quantization
-  Feature source SHA: a704dbbba29676a75e2f3228e002838ee629d873
+  Feature source SHA: 85803dd69bd07d447a6ee49746013cc61b58bfbe
   Feature base:       7c2d0e07f6debb46a33101f4524a325a3abdc842
   Goal 05a tag:       modernization/goal-05a (signed, verified)
   Goal 05b tag:       modernization/goal-05b (local, signed)

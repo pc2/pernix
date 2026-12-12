@@ -31,6 +31,7 @@ compiled_tests = executable(
     'execution_tests.cpp',
     'execution_codec_tests.cpp',
     'bmi2_stage_tests.cpp',
+    'avx2_stage_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,
   dependencies: [pernix_dep, gtest_dep, validation_dep],

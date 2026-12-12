@@ -132,6 +132,14 @@ microarchitectures, so use the registered pack/unpack benchmarks before choosing
 `pernix::Backend::X86Bmi2` dispatcher backend remains the fused codec implementation and still requires both AVX2 and
 BMI2.
 
+On x86-64 builds with `-Dx86_avx2=enabled` (or `auto` when supported), `pernix::backend::AVX2` provides independent,
+vectorized quantization and dequantization for float32 and float64. It supports widths 1–32, signed int32 inputs, and the
+full uint32 range for dequantization. The stage target requires AVX2 and operating-system XMM/YMM state support, but does
+not require BMI2. It preserves the scalar rounding, saturation, NaN, infinity, scale validation, and width-one behavior;
+arbitrary span lengths use scalar tails after the vectorized main loop. Its quantizer and dequantizer can be composed with
+Scalar or BMI2 packing and unpacking stages. The AVX2 stage does not add packing or unpacking operations, and the legacy
+`pernix::Backend::X86Avx2` fused codec remains available independently.
+
 ## Execution policies
 
 Existing calls remain sequential. `pernix::execution::Sequential` explicitly selects the same execution strategy;
@@ -176,8 +184,9 @@ The independent BMI2 packer and unpacker use these same policy overloads. For ex
 `pernix::Packer<pernix::backend::BMI2, 12, 64, i32>::pack_blocks(...)` and
 `pernix::Unpacker<pernix::backend::BMI2, 12, 64>::unpack_blocks(...)` share the production sequential, forced OpenMP,
 and automatic small-workload fallback behavior. Mixed scalar/BMI2 pipelines inherit those policies without a BMI2-specific
-executor. When independent AVX2 quantization is added, its quantizer/dequantizer stage tags can be composed before or
-after the same BMI2 pack/unpack stages through `Pipeline`; the fused `X86Bmi2` dispatcher remains a separate codec.
+executor. Independent AVX2 quantization and dequantization use the same policy overloads and can be composed before or
+after Scalar and BMI2 pack/unpack stages through `StagedCompressor` and `StagedDecompressor`; the fused `X86Bmi2`
+dispatcher remains a separate codec.
 
 Parallel operations require nonoverlapping input and output buffers and validate the whole workload before launching
 workers. Workers process contiguous complete blocks or value ranges; staged buffers are private. A worker error is

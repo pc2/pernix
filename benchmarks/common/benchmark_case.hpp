@@ -39,6 +39,7 @@ struct BenchmarkCase {
     std::size_t min_bytes_per_thread = 16384;
     bool explicit_sequential = false;
     const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend = nullptr;
+    const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend_secondary = nullptr;
 };
 
 template <typename FloatT>
@@ -52,8 +53,20 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     std::string backend_name = benchmark_case.backend == nullptr ? "unknown" : std::string(benchmark_case.backend->name);
     if (benchmark_case.stage_backend != nullptr) {
         backend_name = std::string(benchmark_case.stage_backend->name);
-        if (benchmark_case.operation == validation::Operation::Compress || benchmark_case.operation == validation::Operation::Decompress)
-            backend_name = "scalar+" + backend_name;
+        if (benchmark_case.operation == validation::Operation::Compress || benchmark_case.operation == validation::Operation::Decompress) {
+            if (benchmark_case.stage_backend_secondary != nullptr &&
+                benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::X86Avx2) {
+                const std::string first = benchmark_case.operation == validation::Operation::Compress
+                                              ? std::string(benchmark_case.stage_backend->name)
+                                              : std::string(benchmark_case.stage_backend_secondary->name);
+                const std::string second = benchmark_case.operation == validation::Operation::Compress
+                                               ? std::string(benchmark_case.stage_backend_secondary->name)
+                                               : std::string(benchmark_case.stage_backend->name);
+                backend_name = first + "+" + second;
+            } else {
+                backend_name = "scalar+" + backend_name;
+            }
+        }
     }
     std::string name = "cpu/" + backend_name + "/" +
                        std::string(validation::operation_name(benchmark_case.operation)) + "/" +

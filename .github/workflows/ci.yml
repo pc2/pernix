@@ -55,7 +55,7 @@ jobs:
         run: >-
           meson setup build --buildtype=release -Dtests=enabled -Dexamples=true
           -Dinstall=true
-          -Dx86_avx2=enabled -Dx86_bmi2=enabled
+          -Dx86_avx2=enabled -Dx86_bmi2=enabled -Dopenmp=enabled
 
       - name: Confirm benchmark dependency remains optional
         run: test ! -d subprojects/benchmark-1.8.4
@@ -64,9 +64,16 @@ jobs:
         run: meson compile -C build
 
       - name: Test
-        env:
-          PERNIX_TEST_REQUIRED_BACKENDS: X86Avx2,X86Bmi2
-        run: meson test -C build --print-errorlogs
+        run: |
+          if grep -qw avx2 /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo; then
+            PERNIX_TEST_REQUIRED_BACKENDS=X86Avx2,X86Bmi2 meson test -C build --print-errorlogs
+          elif grep -qw avx2 /proc/cpuinfo; then
+            PERNIX_TEST_REQUIRED_BACKENDS=X86Avx2 meson test -C build --print-errorlogs
+          elif grep -qw bmi2 /proc/cpuinfo; then
+            PERNIX_TEST_REQUIRED_BACKENDS=X86Bmi2 meson test -C build --print-errorlogs
+          else
+            meson test -C build --print-errorlogs
+          fi
 
   arm64-release:
     name: ARM64 release
@@ -147,6 +154,55 @@ jobs:
             echo "BMI2 benchmark smoke skipped: runner CPU has no BMI2 capability"
           fi
 
+  x86_64-avx2-stages:
+    name: x86-64 AVX2 stages without BMI2
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
+
+      - name: Configure AVX2 stages only
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-avx2-stages --buildtype=release -Dtests=enabled -Dbenchmarks=enabled -Dopenmp=enabled
+          -Dx86_avx2=enabled -Dx86_bmi2=disabled -Dx86_avx512_vbmi=disabled -Darm64=disabled
+
+      - name: Build AVX2 stages
+        run: meson compile -C build-avx2-stages
+
+      - name: Test AVX2 stages when runner supports them
+        run: |
+          if grep -qw avx2 /proc/cpuinfo; then
+            PERNIX_TEST_REQUIRED_BACKENDS=X86Avx2 meson test -C build-avx2-stages --print-errorlogs
+          else
+            echo "AVX2 runtime unavailable; run capability-safe tests without requiring AVX2 execution"
+            meson test -C build-avx2-stages --print-errorlogs
+          fi
+
+      - name: Smoke AVX2 stage and staged-pipeline benchmarks
+        run: |
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "AVX2 benchmark smoke skipped: runner CPU or OS does not expose AVX2 state"
+            exit 0
+          fi
+          build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+            --pernix-bits=1,4,8,9,12,16,17,24,25,31,32 --pernix-blocks=64 \
+            --pernix-sizes=4096 --pernix-threads=1,2 \
+            --benchmark_filter='^cpu/x86-avx2/(pack|unpack)/kernel/.*/sequential/real_time$' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1
+          build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
+            --pernix-bits=1,4,8,9,12,16,17,24,25,31,32 --pernix-blocks=64 \
+            --pernix-sizes=4096 --pernix-threads=1,2 \
+            --benchmark_filter='^cpu/x86-avx2\+x86-avx2/(compress|decompress)/kernel/.*pipeline:staged.*/sequential/real_time$' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1
+
   fallback-only:
     name: fallback-only release
     runs-on: ubuntu-latest
@@ -165,7 +221,7 @@ jobs:
           CXX: ccache g++
         run: >-
           meson setup build-fallback --buildtype=release -Dtests=enabled -Dexamples=true
-          -Dx86_64=disabled -Darm64=disabled
+          -Dx86_64=disabled -Darm64=disabled -Dopenmp=disabled
 
       - name: Build
         run: meson compile -C build-fallback

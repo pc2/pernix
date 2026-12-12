@@ -1,0 +1,713 @@
+PERNIX Goal 05b: Independent AVX2 quantization and dequantization
+=================================================================
+
+Recorded: 2026-12-12
+Repository: /home/woobb/pernix
+Feature branch: feat/simd-avx2-quantization
+Implementation commit used for final measurements:
+  35aa574c1dab984399dc0575b89edcfdcd36d0e8
+
+Raw benchmark data and build/test logs are stored under:
+  /home/woobb/.cache/pernix/avx2-quantization/
+
+No generated benchmark data or build artifacts are committed.
+
+
+1. Repository integration
+-------------------------
+
+Initial state and ancestry
+
+- The feature branch began at 7c2d0e07f6debb46a33101f4524a325a3abdc842.
+- That commit is the target of modernization/goal-05a and the tip of
+  dev/modernization at integration time. It contains the completed Goal 05a
+  independent BMI2 packing/unpacking integration and BMI2_MODERNIZATION_REPORT.txt.
+- The feature commit has exactly that base as its parent. No Goal 05a or main
+  commits were rewritten.
+- The modernization/goal-05a annotated SSH-signed tag verifies successfully.
+- Local feat/simd-bmi2 was removed after its work was integrated. The remote
+  origin/feat/simd-bmi2 reference was retained. Other remote branches and tags
+  were preserved.
+- main and origin/main were both 2be2e60c31da61656dbfb0370dad690ad013d8db.
+  No push, merge, or update to main was performed.
+
+Markdown policy and history audit
+
+The audit covered all local branches and milestone tags, every live origin
+branch, and all eight published GitHub pull-request head refs (#1, #2, and #5
+through #10). The seven live origin branches were build/meson-migration, cuda,
+feat/benchmark-framework, feat/execution-policies, feat/scalar-modernization,
+feat/simd-bmi2, and main. Origin had no tags. All eight PR heads were fetched to temporary local audit refs, inspected,
+and those temporary refs were removed after the audit. The reachable-history
+audit found exactly these .md paths:
+
+  README.md
+  benchmarks/README.md
+  benchmarks/slurm/README.md
+  bindings/README.md
+  bindings/fortran/README.md
+
+The current feature tree tracks four of those README paths; the fifth appears
+only in earlier history. No other Markdown path appears in any audited local,
+origin, or PR-head history. In particular, origin's scalar branch has no
+history entry for SCALAR_MODERNIZATION_REPORT.md; the report is
+SCALAR_MODERNIZATION_REPORT.txt. The Goal 05a report is
+BMI2_MODERNIZATION_REPORT.txt.
+
+The root AGENTS.md is local, ignored by .git/info/exclude, and untracked. It
+states that README.md files are the only Markdown files allowed in history and
+that AGENTS.md must remain local. Every audited ref was already compliant, so
+no local rewrite or force-push was needed. Goal 05b remains a local feature
+branch. The local signed modernization/goal-05b tag identifies the completed
+feature and report; it is not pushed.
+
+The implementation commit is signed with the configured ED25519 SSH key. The
+report commit and Goal 05b tag are also signed. The final git fsck --full and
+reference audits passed.
+
+
+2. Architecture
+---------------
+
+- Added the public typed backend tag pernix::backend::AVX2. Its compiled stage
+  specialization implements quantize and dequantize only; AVX2 pack and unpack
+  remain unsupported and are not registered under this tag.
+- Added a separately compiled x86 AVX2 stage archive. Its compile flags are
+  -mavx2, -ffp-contract=off, and -fno-lto. It receives no BMI2, FMA, or AVX-512
+  enablement. The archive is linked into the library and does not export
+  architecture flags to generic consumers.
+- Runtime availability is read from the shared stage registry. The CpuAvx2
+  requirement checks the CPU feature and the OS-enabled AVX state, including
+  OSXSAVE/XCR0. The independent stage does not require BMI2.
+- The shared registry advertises AVX2 quantize/dequantize value operations and
+  thread safety. The old fused AVX2 and AVX2/BMI2 codecs remain registered.
+- Mixed staged pipelines include AVX2 quantization followed by Scalar packing,
+  AVX2 quantization followed by BMI2 packing, Scalar unpacking followed by
+  AVX2 dequantization, and BMI2 unpacking followed by AVX2 dequantization.
+- Existing sequential and OpenMP execution policies are reused. The checked
+  typed API validates scale and output span before reporting an unavailable
+  implementation; unchecked stage entry points are used only after dispatch.
+- The compiled AVX2 stage is not header-only. Consumers include the normal
+  public headers and link the PERNIX library; they do not compile with -mavx2.
+
+
+3. Numerical semantics
+----------------------
+
+Quantization
+
+- f32 and f64 values are multiplied by the supplied inverse scale and
+  converted to signed 32-bit quantized values. Values saturate to the existing
+  symmetric signed range for widths 2 through 32. Width 1 preserves the
+  established special range [0, 1].
+- The vector conversions use the active MXCSR rounding control, matching the
+  established scalar/fenv contract. The benchmark process used its default
+  FE_TONEAREST mode; correctness tests explicitly exercised nearest, upward,
+  downward, and toward-zero modes.
+- NaN is mapped to zero, matching the scalar helper. Positive and negative
+  infinity saturate to the corresponding endpoint.
+- f32 widths 26 through 32 need a post-conversion integer clamp because the
+  float representation of the upper endpoint can round above the exact signed
+  limit. Width 32 has an explicit signed-boundary path so +2^31 saturates to
+  INT32_MAX and -2^31 maps to INT32_MIN without an invalid conversion.
+- Full vectors use unaligned loads/stores. Remaining elements use the scalar
+  helper, so arbitrary spans need no padding and do not overread or overwrite.
+
+Dequantization
+
+- Signed values convert to f32/f64 and are multiplied by the supplied scale.
+- Raw unsigned values cover the entire u32 range. Since AVX2 lacks a direct
+  unsigned-u32-to-float conversion, the implementation splits each value into
+  high and low 16-bit parts, converts both, reconstructs the value with a
+  multiply/add, then applies the scale. The f32 reconstruction uses one
+  correctly rounded addition. The f64 path uses the analogous double sequence.
+- Conversion and multiplication follow the active rounding mode. The results
+  matched the scalar reference for all four rounding modes and all widths.
+- The f32 loop processes two 8-lane vectors per iteration; f64 processes two
+  4-lane vectors. A scalar tail handles arbitrary lengths.
+
+Exceptional values, boundaries, and memory
+
+- Tests cover NaN, both infinities, exact and neighboring saturation limits,
+  width 1, all widths 1 through 32, signed quantized endpoints, and raw u32
+  values through UINT32_MAX.
+- Tests cover unaligned inputs and outputs, tails at non-vector lengths,
+  exact-sized spans, prefix/suffix canaries, and undersized-output errors.
+- Invalid scale or output size returns before output writes. Policy calls for
+  an unavailable backend return UNSUPPORTED_IMPLEMENTATION.
+
+
+4. Optimization experiments
+----------------------------
+
+Vector conversion versus the scalar reference
+
+- Original: scalar conversion loop used by the typed scalar backend.
+- Candidate: width-specialized AVX2 conversion loops for f32 and f64, with
+  current-rounding-mode conversion instructions and saturating boundaries.
+- Expected benefit: process 8 f32 or 4 f64 values per vector and reduce loop
+  overhead with two-vector unrolling.
+- Result: the committed clean-source kernel matrix measured the gains in
+  Section 5. Against the same-build scalar control at 256 KiB, median speedup
+  across widths was 10.88x for f32 quantization, 5.48x for f64 quantization,
+  and 2.66x to 5.85x for dequantization depending on type and signedness.
+- Correctness: all-width scalar comparisons passed in four rounding modes,
+  including exceptional values and high-width f32 boundaries.
+- Decision: retain the AVX2 path for explicit typed selection. Do not change
+  global automatic backend priority based on one host's measurements.
+
+Unsigned conversion
+
+- Candidate: split raw u32 values into high/low 16-bit pieces rather than
+  narrowing them to signed values or using an unavailable unsigned conversion.
+- Expected benefit: preserve the entire raw-u32 domain with AVX2 instructions.
+- Result: scalar equivalence passed for all values/patterns in the test matrix
+  and every rounding mode. At 256 KiB the median kernel speedup over the
+  same-build scalar control was 4.77x for f32 and 2.66x for f64.
+- Decision: retain the split conversion. No alternative algorithm was kept as
+  a separate throughput candidate; the split arithmetic is required by the
+  AVX2 integer conversion set and the current numerical contract.
+
+Tails and high-width saturation
+
+- Candidate: use full vector loads only when a whole vector remains and send
+  the rest through the scalar helper; clamp f32 results after conversion when
+  width exceeds the exact integer precision of f32.
+- Expected benefit: maintain exact spans and scalar-compatible endpoints
+  without padding or unsafe overreads.
+- Result: canary and arbitrary-tail tests passed, including widths 25 through
+  32. No isolated A/B timing was collected for tails or the post-conversion
+  clamp.
+- Rejected approach: padded or masked-overread tail handling was unnecessary
+  and would weaken the exact-span safety property. A float-only upper clamp
+  was insufficient for f32 widths 26 through 32.
+
+ISA isolation and mixed pipelines
+
+- Candidate: compile the independent AVX2 stage separately from BMI2 and the
+  legacy fused codec. Keep packing/unpacking as independently selected Scalar
+  or BMI2 stages.
+- Expected benefit: safe runtime dispatch and composable pipeline choices.
+- Result: AVX2-only/BMI2-disabled builds, BMI2-only/AVX2-disabled builds,
+  installed consumers, LTO, assembly inspection, and mixed-pipeline tests
+  passed. The staged compositions improved on their corresponding staged
+  scalar controls in sequential kernel measurements but did not approach the
+  legacy fused codec in every direction.
+- Decision: preserve the legacy fused implementations. The AVX2 typed stage is
+  an explicit composability option, not a global replacement.
+- No FMA, BMI2-in-AVX2, or AVX-512 candidate was retained. The stage target
+  excludes those ISA flags; the disassembly scan found none of the forbidden
+  instruction families listed in Section 6.
+
+No separate microbenchmark ablation branch was maintained for unrolling,
+clamping, or the split-u32 conversion. Measurements below compare the committed
+implementation against the clean scalar baseline and existing fused codecs.
+
+
+5. Independent stage performance
+--------------------------------
+
+Host and method
+
+- CPU: Intel(R) Xeon(R) W-2133 at 3.60 GHz; 8 logical CPUs available.
+  OS: Linux 7.0.0-44-generic x86_64. Runtime features included AVX2, BMI2,
+  AVX512F/BW/VL; the build disabled AVX-512.
+- Compiler: GCC 15.2.0, C++20, Release, Google Benchmark 1.8.4, shared library,
+  OpenMP enabled, no sanitizer, coverage, profiling, or LTO for final timings.
+- Affinity: CPUs 0-7 were available; no pinning was applied. The frequency
+  governor was unavailable to the benchmark context. CPU scaling was reported
+  disabled. Dataset distribution was uniform with seed 88258663827800.
+- Both scalar controls and AVX2 stages were measured from the same clean source
+  commit, 35aa574c1dab, using the same GCC Release binary. Every JSON file has
+  git_dirty=false. Goal 05a's clean 7c2d0e07f6de scalar and fused measurements
+  remain preserved as the historical integration baseline; they are used for
+  the mixed legacy-codec comparisons in Section 6, not for the direct stage
+  speedup tables below.
+- The full kernel sequential matrix covers widths 1-32, f32/f64 quantization,
+  and signed/unsigned f32/f64 dequantization at single, 4 KiB, 32 KiB, 256 KiB,
+  1 MiB, 4 MiB, 64 MiB, and 256 MiB. Scalar and AVX2 each have 1,536 cases,
+  4,608 timed iteration rows, 10,752 JSON rows, and zero errors.
+- The checked API sequential matrix covers all widths at single, 256 KiB, and
+  4 MiB. Scalar and AVX2 each have 576 cases, 1,728 timed iteration rows,
+  4,032 JSON rows, and zero errors.
+- Forced OpenMP covers kernel and API modes, all widths, both 256 KiB and 4 MiB,
+  and requested worker counts 1, 2, and 4. Each AVX2 file contains 1,152 cases,
+  3,456 timed iteration rows, 8,064 JSON rows, and zero errors. The same-build
+  scalar file contains 2,304 cases, 6,912 timed iteration rows, 16,128 JSON
+  rows, and zero errors. Every recorded requested worker count matched the
+  observed worker count.
+- Timings requested three repetitions and a 0.005 s minimum. For each matching
+  width/type/signedness/size/policy case, speedup is scalar median real time
+  divided by AVX2 median real time. The table median/minimum/maximum summarize
+  the 32 per-width speedups; the range is across widths, not a confidence
+  interval. Payload GiB/s counters describe logical format traffic, not physical
+  DRAM bandwidth. The 256 MiB cases are in-memory workloads.
+
+Kernel, sequential speedup over the same-build scalar stage
+
+  Size       Operation/type              Median     Minimum    Maximum
+  256 KiB    Quantize f32                 10.88x      5.62x     22.04x
+  256 KiB    Quantize f64                  5.48x      4.63x      9.26x
+  256 KiB    Dequantize f32 signed         5.85x      3.13x      7.67x
+  256 KiB    Dequantize f32 unsigned       4.77x      4.39x      5.17x
+  256 KiB    Dequantize f64 signed         3.10x      2.99x      3.42x
+  256 KiB    Dequantize f64 unsigned       2.66x      2.48x      3.68x
+  1 MiB      Quantize f32                  6.32x      4.62x      9.97x
+  1 MiB      Quantize f64                  4.37x      3.65x      5.49x
+  1 MiB      Dequantize f32 signed         1.74x      1.67x      2.22x
+  1 MiB      Dequantize f32 unsigned       2.54x      2.25x      2.75x
+  1 MiB      Dequantize f64 signed         1.32x      1.17x      1.61x
+  1 MiB      Dequantize f64 unsigned       1.83x      1.73x      2.03x
+  4 MiB      Quantize f32                  4.75x      3.01x      7.06x
+  4 MiB      Quantize f64                  3.76x      3.03x      4.89x
+  4 MiB      Dequantize f32 signed         1.53x      1.43x      1.71x
+  4 MiB      Dequantize f32 unsigned       1.97x      1.69x      2.32x
+  4 MiB      Dequantize f64 signed         1.15x      1.05x      1.63x
+  4 MiB      Dequantize f64 unsigned       1.64x      1.46x      1.77x
+
+Checked API, sequential speedup at representative sizes
+
+  Size       Operation/type              Median     Minimum    Maximum
+  256 KiB    Quantize f32                 10.98x      6.10x     17.85x
+  256 KiB    Quantize f64                  5.48x      4.73x      6.24x
+  256 KiB    Dequantize f32 signed         5.84x      5.45x      7.93x
+  256 KiB    Dequantize f32 unsigned       4.73x      4.09x      5.17x
+  256 KiB    Dequantize f64 signed         1.43x      0.77x      1.66x
+  256 KiB    Dequantize f64 unsigned       1.34x      1.23x      1.46x
+  4 MiB      Quantize f32                  4.54x      3.68x     10.47x
+  4 MiB      Quantize f64                  3.63x      2.98x      4.50x
+  4 MiB      Dequantize f32 signed         1.53x      1.37x      2.09x
+  4 MiB      Dequantize f32 unsigned       1.95x      1.80x      2.08x
+  4 MiB      Dequantize f64 signed         0.97x      0.89x      1.44x
+  4 MiB      Dequantize f64 unsigned       0.99x      0.82x      1.52x
+
+The checked API adds validation and dispatch overhead. At 4 MiB, its f64
+signed and unsigned dequantization medians are slightly below scalar; the
+per-width minimums show wider regressions. At 256 KiB, API f64 signed
+dequantization also regresses for some widths. Use the raw per-width JSON for
+specific workload decisions.
+
+Forced OpenMP, four-worker speedup over same-build scalar
+
+  Size       Mode     Operation/type              Median     Minimum    Maximum
+  256 KiB    Kernel   Quantize f32                  7.44x      4.15x     35.76x
+  256 KiB    Kernel   Quantize f64                  3.85x      2.40x      9.51x
+  256 KiB    Kernel   Dequantize f32 signed         3.07x      1.81x      5.41x
+  256 KiB    Kernel   Dequantize f32 unsigned       3.67x      1.78x      5.36x
+  256 KiB    Kernel   Dequantize f64 signed         1.90x      1.15x      4.81x
+  256 KiB    Kernel   Dequantize f64 unsigned       1.86x      1.23x      4.54x
+  256 KiB    API      Quantize f32                  8.48x      5.22x     32.79x
+  256 KiB    API      Quantize f64                  4.03x      1.46x     12.55x
+  256 KiB    API      Dequantize f32 signed         3.31x      1.61x      6.71x
+  256 KiB    API      Dequantize f32 unsigned       3.57x      2.14x      7.48x
+  256 KiB    API      Dequantize f64 signed         2.15x      0.99x      3.81x
+  256 KiB    API      Dequantize f64 unsigned       1.88x      1.08x      4.43x
+  4 MiB      Kernel   Quantize f32                  8.36x      4.30x     28.84x
+  4 MiB      Kernel   Quantize f64                  5.49x      2.53x     21.41x
+  4 MiB      Kernel   Dequantize f32 signed         2.61x      1.86x      4.04x
+  4 MiB      Kernel   Dequantize f32 unsigned       3.33x      1.33x      5.43x
+  4 MiB      Kernel   Dequantize f64 signed         1.81x      0.94x      4.32x
+  4 MiB      Kernel   Dequantize f64 unsigned       2.23x      1.42x      4.52x
+  4 MiB      API      Quantize f32                  8.61x      4.94x     15.23x
+  4 MiB      API      Quantize f64                  6.08x      3.48x     10.00x
+  4 MiB      API      Dequantize f32 signed         2.70x      1.58x      5.23x
+  4 MiB      API      Dequantize f32 unsigned       3.16x      1.80x      5.21x
+  4 MiB      API      Dequantize f64 signed         1.91x      0.85x      4.04x
+  4 MiB      API      Dequantize f64 unsigned       2.15x      1.56x      5.19x
+
+At 4 MiB, AVX2 execution relative to its own forced one-worker median scaled by
+1.57x/2.51x (kernel, two/four workers) and 1.61x/2.48x (API). At 256 KiB,
+the four-versus-one-worker median was 0.96x in both modes; two workers reached
+1.14x in kernel and 1.15x in API. Scheduling overhead therefore depends on
+workload size. Three repetitions were used. AVX2 256 KiB OpenMP category median
+coefficients of variation were 0.80%-1.72%, with one 33.0% outlier (f32 signed
+dequantization, width 22); 4 MiB category medians were 1.91%-2.51%, with
+category maxima up to 13.80%. Treat OpenMP ratios as host/workload observations,
+not stable guarantees.
+
+
+6. Mixed pipeline performance
+-----------------------------
+
+The clean scalar/fused baseline was captured at 7c2d0e07f6de. It includes
+scalar fused and scalar staged paths, Scalar/BMI2 staged paths, legacy fused
+AVX2 paths, and legacy fused AVX2/BMI2 paths. Its bounded workload matrix used
+width 12, block sizes 64 and 1024, sizes single/4 KiB/256 KiB/1 MiB, sequential
+and forced OpenMP 4, and f32/f64 plus signed/unsigned decompression. It contains
+1,260 timed cases, 2,940 JSON rows, and zero errors.
+
+The final mixed matrix used the same width, blocks, sizes, data types, and
+policies, and measured kernel and checked API paths. It contains 336 cases,
+1,008 timed repetitions, and zero errors. Single-block OpenMP cases are not
+registered, which accounts for the smaller case count. OpenMP requests and
+actual workers matched at four for the measured multi-block cases.
+
+At 256 KiB, block 64, kernel mode, ratios below compare each new pipeline to the
+corresponding staged Scalar control. Compressor ratios summarize f32/f64;
+decompressor ratios summarize f32/f64 and signed/unsigned. These are medians
+across matched types/sign modes, not cross-size comparisons.
+
+  New staged pipeline       Policy       Speedup over staged control
+  AVX2 + Scalar compress    Sequential   1.55x
+  AVX2 + BMI2 compress      Sequential   1.84x
+  Scalar + AVX2 decompress  Sequential   1.16x
+  BMI2 + AVX2 decompress    Sequential   1.12x
+  AVX2 + Scalar compress    OpenMP 4     1.28x
+  AVX2 + BMI2 compress      OpenMP 4     1.38x
+  Scalar + AVX2 decompress  OpenMP 4     0.52x
+  BMI2 + AVX2 decompress    OpenMP 4     0.67x
+
+The two sequential compressor combinations improve on their matched staged
+controls. Sequential decompression gains are smaller. Four-thread mixed
+decompression regresses on this 256 KiB workload; measured medians were 0.52x
+and 0.67x. This is consistent with the cost of materializing an intermediate
+integer span and scheduling two stages. At 4 KiB, OpenMP overhead also caused
+regressions. These results do not justify selecting the mixed path
+automatically.
+
+Gap relative to the existing fused codecs
+
+For width 12, block 64, 256 KiB, sequential kernel mode, define the recovered
+share of the fused performance gap as:
+
+  (new-mix speedup over staged control - 1)
+  ------------------------------------------------ x 100%
+  (legacy-fused speedup over staged control - 1)
+
+Using the medians across matched f32/f64 and sign cases:
+
+  Composition                  New vs staged   Legacy vs staged   Gap recovered
+  AVX2 + Scalar compression       1.55x            6.70x              9.6%
+  AVX2 + BMI2 compression         1.84x           10.13x              9.1%
+  Scalar + AVX2 decomp.           1.16x            7.68x              3.5%
+  BMI2 + AVX2 decomp.             1.12x            1.56x             12.7%
+
+These are controlled, same-size comparisons against the clean baseline, but
+the fused and staged code paths have different internal work. The table
+quantifies this workload only; it is not a universal pipeline ranking. In the
+same baseline, legacy fused AVX2 was 5.80x faster than scalar fused compression
+and 5.21x faster for decompression at this workload. Legacy fused AVX2/BMI2
+was 9.55x faster for compression and 1.49x for decompression. The legacy fused
+AVX2 paths remain substantially faster than the newly composed stage pipeline
+in these cases.
+
+The mixed matrix had three repetitions and notable timing variation. Its
+aggregate median CV was 8.78%, p90 42.48%, and maximum 166.18%; OpenMP cases
+were noisier than sequential cases. Treat the OpenMP ratios as workload
+observations, not stable guarantees. Full per-case data and counters are in
+avx2-mixed-pipelines-final.json.
+
+
+7. Compiler analysis
+--------------------
+
+- Representative GCC disassembly contains YMM vector arithmetic and conversion
+  instructions including vmulps, vcmpunordps, vblendvps, vminps,
+  vcvtps2dq, and vcvtpd2dq. NaN detection and blending precede conversion;
+  min/max and integer clamps implement saturation.
+- The unsigned raw-u32 path uses the high/low-16-bit reconstruction before the
+  floating multiply. The loop is unrolled by two vectors: 16 f32 or 8 f64
+  values per main iteration, then one vector if available, then a scalar tail.
+- In the inspected quantize sample the compiler used YMM0-YMM5. This is a
+  representative register observation, not a measured peak-live-register
+  count or a claim about all widths.
+- The AVX2 stage archive compile command contains -mavx2 and ends with
+  -ffp-contract=off -fno-lto. A scan of the stage archive found no FMA
+  instructions, PEXT/PDEP, ZMM registers, AVX-512 VBMI byte permutations, or
+  AVX-512 narrow stores.
+- The LTO-enabled static build linked and passed tests. Its stage compile
+  command included the project-level -flto=auto followed by target-level
+  -fno-lto, keeping this object out of LTO. No AVX2 instruction flags are
+  propagated through installed pkg-config Cflags.
+- The debugoptimized profiling-compatible library built with frame pointers.
+  No sampled profile was collected. The VM exposes perf_event_paranoid=4 and
+  llvm-mca is not installed; no hardware-counter or static throughput model is
+  claimed.
+
+
+8. Correctness and validation
+-----------------------------
+
+Meson groups and individual GoogleTest cases
+
+The individual counts below come from Meson's JUnit logs. Skips are expected
+optional-backend, unsupported legacy-configuration, or disabled-OpenMP cases;
+they are not failures.
+
+  Configuration                                      Groups  Cases  Passed  Skipped  Failed
+  GCC Release shared, AVX2+BMI2, OpenMP, benchmarks       9   1324    1119      205       0
+  Clang Release shared, AVX2+BMI2, OpenMP disabled        7   1302    1087      215       0
+  GCC AVX2-only static, BMI2 disabled                     9   1311    1007      304       0
+  GCC BMI2-only static, AVX2 disabled                     7   1302     899      403       0
+  GCC scalar-only fallback static                         7   1302     896      406       0
+  GCC ASan+UBSan Debug, AVX2, BMI2 disabled                7   1302     988      314       0
+  GCC LTO Release static, AVX2, BMI2 disabled             7   1302     988      314       0
+  GCC Fortran Release static, examples enabled           12   1307    1092      215       0
+
+The new Avx2StageTest suite contains seven tests. GCC Release passed all seven:
+registry capability, unsupported uncompiled stage, all-width quantization and
+rounding, full-range signed/unsigned dequantization, Scalar/BMI2 mixed stages,
+OpenMP equivalence under all rounding modes, and unavailable-policy behavior.
+The Clang Release run also passed its complete 7-group suite. No guard-page
+test was run; exact-span canaries and the sanitizer build supplied the executed
+memory-boundary checks.
+
+Other validation
+
+- GCC Release shared build: complete tests and benchmark framework compiled.
+- Clang 21.1.8 Release shared build: AVX2/BMI2 stage tests passed. A
+  representative benchmark run covered widths 1, 8, 12, 24, 25, 31, 32,
+  f32/f64, signed/unsigned dequantization, kernel/API, and 4 KiB/256 KiB. It
+  completed 168 cases with zero errors. This validation run was made before
+  the clean implementation commit and has git_dirty=true; it is not used for
+  final performance conclusions.
+- GCC AVX2-only/BMI2-disabled and BMI2-only/AVX2-disabled configurations both
+  built and passed their configured test suites. A scalar-only fallback-only
+  build also passed.
+- ASan+UBSan passed all 7 groups with no sanitizer report. The initial
+  parallel debug compile hit the VM's /tmp disk quota; a serial compile retry
+  succeeded, after which all tests passed.
+- LTO and debugoptimized profiling-compatible builds compiled. LTO tests
+  passed; debugoptimized was a library-only build.
+- gfortran 15.2 was available. Fortran binding, roundtrip test, and C/C++/
+  Fortran examples built; all 12 test groups passed.
+- Installed execution consumers linked and ran against both the shared GCC
+  library and the static AVX2-only/BMI2-disabled library. The consumer included
+  typed AVX2 quantize/dequantize and compiled without -mavx2.
+- Legacy fused AVX2 and AVX2/BMI2 tests remain in the GCC combined build and
+  passed. OpenMP-enabled and OpenMP-disabled builds both passed.
+- The CI workflow YAML parsed successfully with PyYAML. Hosted GitHub Actions
+  were not run from this session; the modified workflow includes AVX2/BMI2
+  configuration and benchmark smoke assertions but has no remote CI result
+  recorded here.
+- All final benchmark matrices reported zero preflight or timing errors.
+
+Skipped-test reasons across the build matrix were: optional AVX-512/ARM
+backends not compiled or available, a few legacy SIMD width/block combinations
+not supported by those legacy codecs, OpenMP-specific test cases in
+OpenMP-disabled configurations, and backend-specific tests when AVX2 or BMI2
+was intentionally disabled. Runtime AVX2 and BMI2 were available on this host.
+
+
+9. Outstanding issues and next milestones
+------------------------------------------
+
+- AVX2 does not implement pack or unpack. Goal 05c should add width-specialized
+  AVX2 packing/unpacking with the existing raw/signed contracts, exact tails,
+  and block-boundary tests, then compare it against Scalar and BMI2.
+- Mixed pipelines materialize an intermediate span and run stages separately.
+  At 256 KiB, four-thread mixed decompression was slower than the matched
+  staged Scalar control. Goal 05h should investigate batch-level composition,
+  register-level fusion, and intermediate-buffer overhead before considering
+  automatic selection.
+- Do not add width or workload automatic backend selection based on this
+  single-host measurement. Keep legacy fused paths until wider microarchitecture
+  measurements justify any change.
+- The compiled AVX2 stage is not header-only. The target host was one Intel
+  Xeon VM; no AMD or non-x86 host was available. Hardware-counter profiling,
+  llvm-mca analysis, and hosted CI execution remain unavailable/unperformed.
+- At 256 KiB, forced four-thread f64 dequantization kernel medians ranged from
+  1.86x (unsigned) to 1.90x (signed) over the same-build scalar control, though
+  API and wider-workload per-width ranges include near-parity cases. At 4 MiB,
+  AVX2 scaled by about 2.5x from one to four workers. Workload-size thresholds
+  and OpenMP composition need further controlled measurements.
+
+
+10. Reproduction
+----------------
+
+Use the following paths on this host:
+
+  ROOT=/home/woobb/pernix
+  CACHE=/home/woobb/.cache/pernix/avx2-quantization
+
+GCC Release shared build with AVX2, BMI2, tests, benchmarks, and OpenMP:
+
+  meson setup "$CACHE/build-gcc" "$ROOT" --buildtype=release \
+    -Ddefault_library=shared -Dopenmp=enabled -Dtests=enabled \
+    -Dbenchmarks=enabled -Dx86_avx2=enabled -Dx86_bmi2=enabled \
+    -Dx86_avx512_vbmi=disabled
+  meson compile -C "$CACHE/build-gcc" -j2
+  meson test -C "$CACHE/build-gcc" --print-errorlogs
+
+AVX2-disabled fallback-only build:
+
+  meson setup "$CACHE/build-fallback" "$ROOT" --buildtype=release \
+    -Ddefault_library=static -Dopenmp=disabled -Dtests=enabled \
+    -Dbenchmarks=disabled -Dinstall=false -Dx86_avx2=disabled \
+    -Dx86_bmi2=disabled -Dx86_avx512_vbmi=disabled
+  meson test -C "$CACHE/build-fallback" --print-errorlogs
+
+AVX2-only with BMI2 disabled:
+
+  meson setup "$CACHE/build-avx2-only" "$ROOT" --buildtype=release \
+    -Ddefault_library=static -Dopenmp=enabled -Dtests=enabled \
+    -Dbenchmarks=disabled -Dx86_avx2=enabled -Dx86_bmi2=disabled \
+    -Dx86_avx512_vbmi=disabled
+  meson test -C "$CACHE/build-avx2-only" --print-errorlogs
+
+BMI2-only with AVX2 disabled:
+
+  meson setup "$CACHE/build-bmi2-only" "$ROOT" --buildtype=release \
+    -Ddefault_library=static -Dopenmp=disabled -Dtests=enabled \
+    -Dbenchmarks=disabled -Dx86_avx2=disabled -Dx86_bmi2=enabled \
+    -Dx86_avx512_vbmi=disabled
+  meson test -C "$CACHE/build-bmi2-only" --print-errorlogs
+
+ASan/UBSan Debug; use one compiler worker to stay below the VM tmpfs quota:
+
+  meson setup "$CACHE/build-sanitize" "$ROOT" --buildtype=debug \
+    -Ddefault_library=static -Dopenmp=disabled -Dtests=enabled \
+    -Dbenchmarks=disabled -Dx86_avx2=enabled -Dx86_bmi2=disabled \
+    -Dx86_avx512_vbmi=disabled -Db_sanitize=address,undefined
+  meson compile -C "$CACHE/build-sanitize" -j1
+  meson test -C "$CACHE/build-sanitize" --no-rebuild --print-errorlogs
+
+LTO and profiling-compatible builds:
+
+  meson setup "$CACHE/build-lto" "$ROOT" --buildtype=release \
+    -Ddefault_library=static -Dopenmp=disabled -Dtests=enabled \
+    -Dbenchmarks=disabled -Dx86_avx2=enabled -Dx86_bmi2=disabled \
+    -Dx86_avx512_vbmi=disabled -Db_lto=true
+  meson compile -C "$CACHE/build-lto" -j2
+  meson test -C "$CACHE/build-lto" --no-rebuild --print-errorlogs
+  meson setup "$CACHE/build-debugoptimized" "$ROOT" \
+    --buildtype=debugoptimized -Dprofiling=true -Dtests=disabled \
+    -Dbenchmarks=disabled -Dx86_avx2=enabled -Dx86_bmi2=enabled
+  meson compile -C "$CACHE/build-debugoptimized" -j2
+
+Independent AVX2 quantization/dequantization, all widths and sizes, sequential
+kernel mode (JSON export):
+
+  BITS=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+  SIZES=single,4096,32768,262144,1048576,4194304,67108864,268435456
+  "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits="$BITS" --pernix-sizes="$SIZES" \
+    --benchmark_filter='^cpu/x86-avx2/(quantize|dequantize)/kernel/.*/sequential/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/avx2-stage-kernel-sequential-final.json" \
+    --benchmark_out_format=json
+
+Independent checked API mode, all widths:
+
+  "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits="$BITS" --pernix-sizes=single,262144,4194304 \
+    --benchmark_filter='^cpu/x86-avx2/(quantize|dequantize)/api/.*/sequential/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/avx2-stage-api-sequential-final.json" \
+    --benchmark_out_format=json
+
+OpenMP scaling, all widths, kernel and checked API, 4 MiB, 1/2/4 workers:
+
+  "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits="$BITS" --pernix-sizes=4194304 \
+    --pernix-threads=1,2,4 --pernix-openmp-mode=forced \
+    --benchmark_filter='^cpu/x86-avx2/(quantize|dequantize)/(kernel|api)/.*/openmp/threads:[124]/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/avx2-stage-openmp-4m-final.json" \
+    --benchmark_out_format=json
+
+Mixed pipeline and JSON export:
+
+  "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits=12 --pernix-blocks=64,1024 \
+    --pernix-sizes=single,4096,262144,1048576 \
+    --pernix-threads=4 --pernix-openmp-mode=forced \
+    --benchmark_filter='^cpu/(x86-avx2[+]scalar|x86-avx2[+]x86-bmi2|scalar[+]x86-avx2|x86-bmi2[+]x86-avx2)/(compress|decompress)/(kernel|api)/.*(sequential|openmp/threads:4)/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/avx2-mixed-pipelines-final.json" \
+    --benchmark_out_format=json
+
+Same-source scalar comparison data:
+
+  Kernel sequential scalar control:
+    "$CACHE/validation/scalar-stage-kernel-sequential-final.json"
+  Checked API sequential scalar control:
+    "$CACHE/validation/scalar-stage-api-sequential-final.json"
+  Forced OpenMP scalar control, all widths, 256 KiB and 4 MiB, 1/2/4 workers:
+    "$CACHE/validation/scalar-stage-openmp-final.json"
+  Matching AVX2 data:
+    "$CACHE/validation/avx2-stage-kernel-sequential-final.json"
+    "$CACHE/validation/avx2-stage-api-sequential-final.json"
+    "$CACHE/validation/avx2-stage-openmp-final.json"
+    "$CACHE/validation/avx2-stage-openmp-4m-final.json"
+
+For each matching case, group run_type=iteration rows by run_name and take
+median real_time over the three repetitions. Match width, float type,
+signedness, size, mode, and worker count exactly; divide scalar time by AVX2
+time. The direct stage performance tables use the same-commit scalar controls.
+The clean Goal 05a pipeline comparison source remains
+"$CACHE/baseline-pipelines-kernel-bounded.json".
+
+To regenerate the same-build scalar controls using the GCC Release binary:
+
+  "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits="$BITS" \
+    --pernix-sizes=single,4096,32768,262144,1048576,4194304,67108864,268435456 \
+    --benchmark_filter='^cpu/scalar/(quantize|dequantize)/kernel/.*/sequential/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/scalar-stage-kernel-sequential-final.json" \
+    --benchmark_out_format=json
+
+  "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits="$BITS" --pernix-sizes=single,262144,4194304 \
+    --benchmark_filter='^cpu/scalar/(quantize|dequantize)/api/.*/sequential/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/scalar-stage-api-sequential-final.json" \
+    --benchmark_out_format=json
+
+  OMP_DYNAMIC=FALSE OMP_NUM_THREADS=4 \
+    "$CACHE/build-gcc/benchmarks/pernix-bench" --pernix-suite=full \
+    --pernix-bits="$BITS" --pernix-sizes=262144,4194304 \
+    --pernix-threads=1,2,4 --pernix-openmp-mode=forced \
+    --benchmark_filter='^cpu/scalar/(quantize|dequantize)/(kernel|api)/.*/openmp/threads:[124]/real_time$' \
+    --benchmark_min_time=0.005s --benchmark_repetitions=3 \
+    --benchmark_out="$CACHE/validation/scalar-stage-openmp-final.json" \
+    --benchmark_out_format=json
+
+Assembly/ISA inspection:
+
+  objdump -d -C \
+    "$CACHE/build-gcc/src/cpu/x86_64/lib_pernix_x86_avx2_stages.a" \
+    | rg 'vcvtps2dq|vcvtpd2dq|vcmpunordps|vblendvps|vminps|ymm'
+  objdump -d -C \
+    "$CACHE/build-gcc/src/cpu/x86_64/lib_pernix_x86_avx2_stages.a" \
+    | rg 'vfm|pext|pdep|zmm|vpermb|vpmovdb'
+
+Installed consumer validation:
+
+  meson install -C "$CACHE/build-gcc" --no-rebuild \
+    --destdir /tmp/pernix-g05b-installed-shared
+  meson install -C "$CACHE/build-avx2-only" --no-rebuild \
+    --destdir /tmp/pernix-g05b-installed-static
+  # Set PKG_CONFIG_PATH to each destdir's
+  # usr/local/lib/x86_64-linux-gnu/pkgconfig and PKG_CONFIG_SYSROOT_DIR to the
+  # destdir; compile ROOT/tests/installed_execution_consumer.cpp with:
+  c++ -std=c++20 $(pkg-config --cflags pernix) \
+    "$ROOT/tests/installed_execution_consumer.cpp" \
+    $(pkg-config --libs pernix) -o /tmp/pernix-g05b-installed-consumer
+  # Run with the shared library directory in LD_LIBRARY_PATH for the shared
+  # build, or directly for static; set OMP_DYNAMIC=FALSE and OMP_NUM_THREADS=2.
+
+
+11. Final repository state
+--------------------------
+
+  Integration branch: dev/modernization
+  Integration SHA:    7c2d0e07f6debb46a33101f4524a325a3abdc842
+  Feature branch:     feat/simd-avx2-quantization
+  Feature source SHA: 35aa574c1dab984399dc0575b89edcfdcd36d0e8
+  Feature base:       7c2d0e07f6debb46a33101f4524a325a3abdc842
+  Goal 05a tag:       modernization/goal-05a (signed, verified)
+  Goal 05b tag:       modernization/goal-05b (local, signed)
+
+The implementation commit and report commit are signed Conventional Commits.
+Git status is clean. The root AGENTS.md is ignored and untracked. Benchmark
+results and raw build/test logs remain in the user cache; no generated data is
+committed.
+The tracked tree contains four README.md files; reachable history across all
+audited local refs, seven origin branches, and eight PR heads contains only the
+five README.md paths listed in Section 1. The repository integrity check and
+unchanged-main check passed. Every ref was already clean, so no history rewrite
+or force-push was necessary. The feature branch and Goal 05b tag remain local;
+no implementation push was performed.

@@ -263,6 +263,13 @@ bool selector_available(const BenchmarkCase& benchmark_case) {
 
 template <typename ValueT>
 void register_case(RegistryReport& report, const BenchmarkCase& benchmark_case) {
+    if (benchmark_case.stage_backend == nullptr && benchmark_case.backend != nullptr &&
+        benchmark_case.backend->backend == pernix::Backend::Arm64Neon &&
+        benchmark_case.operation == validation::Operation::Decompress &&
+        benchmark_case.measurement_mode == MeasurementMode::Api) {
+        ++report.filtered[{std::string(benchmark_case.backend->name), "decompress", "legacy public dispatcher unavailable"}];
+        return;
+    }
     if (!case_workload<ValueT>(benchmark_case) || !selector_available<ValueT>(benchmark_case)) {
         add_filtered(report, *benchmark_case.backend, benchmark_case.operation,
                      validation::AvailabilityReason::OperationConfigurationUnsupported);

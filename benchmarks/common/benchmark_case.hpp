@@ -54,7 +54,24 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     if (benchmark_case.stage_backend != nullptr) {
         backend_name = std::string(benchmark_case.stage_backend->name);
         if (benchmark_case.operation == validation::Operation::Compress || benchmark_case.operation == validation::Operation::Decompress) {
-            if (benchmark_case.stage_backend_secondary != nullptr &&
+            using StageBackend = pernix::internal::dispatch_registry::StageBackend;
+            const auto primary_backend = benchmark_case.stage_backend->backend;
+            const auto secondary_backend = benchmark_case.stage_backend_secondary == nullptr
+                                               ? StageBackend::Scalar
+                                               : benchmark_case.stage_backend_secondary->backend;
+            if (primary_backend == StageBackend::Arm64Neon || secondary_backend == StageBackend::Arm64Neon) {
+                const std::string primary_name(benchmark_case.stage_backend->name);
+                const std::string secondary_name = benchmark_case.stage_backend_secondary == nullptr
+                                                       ? "scalar"
+                                                       : std::string(benchmark_case.stage_backend_secondary->name);
+                const std::string first = benchmark_case.operation == validation::Operation::Compress
+                                              ? primary_name
+                                              : secondary_name;
+                const std::string second = benchmark_case.operation == validation::Operation::Compress
+                                               ? secondary_name
+                                               : primary_name;
+                backend_name = first + "+" + second;
+            } else if (benchmark_case.stage_backend_secondary != nullptr &&
                 (benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::X86Avx2 ||
                  benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::X86Avx512F)) {
                 const std::string first = benchmark_case.operation == validation::Operation::Compress

@@ -134,6 +134,22 @@ bool selector_available(const BenchmarkCase& benchmark_case) {
                     return select_staged_functions<FloatT>(benchmark_case) != nullptr;
             }
         }
+        if (benchmark_case.stage_backend->backend == StageBackend::X86Avx512F) {
+            if (benchmark_case.operation == validation::Operation::Quantize) {
+                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                    return stage_support::select_quantize<FloatT, pernix::backend::AVX512F>(benchmark_case.bit_width) != nullptr;
+            }
+            if (benchmark_case.operation == validation::Operation::Dequantize) {
+                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                    return stage_support::select_dequantize<FloatT, pernix::backend::AVX512F>(benchmark_case.bit_width) != nullptr;
+            }
+            if (benchmark_case.operation == validation::Operation::Compress ||
+                benchmark_case.operation == validation::Operation::Decompress) {
+                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
+            }
+            return false;
+        }
         return false;
     }
     const auto& descriptor = *benchmark_case.backend;
@@ -381,9 +397,9 @@ void register_stage_operation_config(RegistryReport& report, const Options& opti
 }
 
 template <typename FloatT>
-void register_avx2_mixed_pipeline_config(
+void register_mixed_pipeline_config(
     RegistryReport& report, const Options& options, const validation::BackendDescriptor& scalar_backend,
-    const pernix::internal::dispatch_registry::StageBackendDescriptor& avx2_backend,
+    const pernix::internal::dispatch_registry::StageBackendDescriptor& numeric_backend,
     const pernix::internal::dispatch_registry::StageBackendDescriptor& packing_backend,
     const validation::Operation operation, const validation::SignMode sign_mode, const u8 bit_width,
     const u32 block_bytes) {
@@ -399,15 +415,15 @@ void register_avx2_mixed_pipeline_config(
                                           : static_cast<u8>(StageRawU32 | StagePackedBytes);
     if (!packing_backend.compiled || !stage_runtime_supported(packing_backend, pernix::internal::get_cached_cpu_features())) {
         const char* reason = packing_backend.compiled ? "runtime-cpu-or-os-unavailable" : "stage-not-compiled";
-        ++report.filtered[{std::string(avx2_backend.name) + "+" + std::string(packing_backend.name),
+        ++report.filtered[{std::string(numeric_backend.name) + "+" + std::string(packing_backend.name),
                            std::string(validation::operation_name(operation)), reason}];
         return;
     }
     for (const auto size : options.sizes) {
         const bool batch = !size.single_block;
-        if (!supports_stage_operation(avx2_backend, float_operation, bit_width, block_bytes, float_values, batch) ||
+        if (!supports_stage_operation(numeric_backend, float_operation, bit_width, block_bytes, float_values, batch) ||
             !supports_stage_operation(packing_backend, integer_operation, bit_width, block_bytes, integer_values, batch)) {
-            ++report.filtered[{std::string(avx2_backend.name) + "+" + std::string(packing_backend.name),
+            ++report.filtered[{std::string(numeric_backend.name) + "+" + std::string(packing_backend.name),
                                std::string(validation::operation_name(operation)), "stage-capability-unsupported"}];
             continue;
         }
@@ -420,9 +436,9 @@ void register_avx2_mixed_pipeline_config(
                 const auto thread_count = policy == validation::ExecutionPolicy::OpenMp ? options.openmp_thread_counts.size() : 1U;
                 for (std::size_t thread_index = 0; thread_index < thread_count; ++thread_index) {
                     if (policy == validation::ExecutionPolicy::OpenMp &&
-                        (!supports_stage_operation(avx2_backend, float_operation, bit_width, block_bytes, float_values, batch, true) ||
+                        (!supports_stage_operation(numeric_backend, float_operation, bit_width, block_bytes, float_values, batch, true) ||
                          !supports_stage_operation(packing_backend, integer_operation, bit_width, block_bytes, integer_values, batch, true))) {
-                        ++report.filtered[{std::string(avx2_backend.name) + "+" + std::string(packing_backend.name),
+                        ++report.filtered[{std::string(numeric_backend.name) + "+" + std::string(packing_backend.name),
                                            std::string(validation::operation_name(operation)), "stage-thread-safety-unsupported"}];
                         continue;
                     }
@@ -434,7 +450,7 @@ void register_avx2_mixed_pipeline_config(
                                                  policy == validation::ExecutionPolicy::OpenMp
                                                      ? options.openmp_thread_counts[thread_index]
                                                      : 1U};
-                    benchmark_case.stage_backend = &avx2_backend;
+                    benchmark_case.stage_backend = &numeric_backend;
                     benchmark_case.stage_backend_secondary = &packing_backend;
                     benchmark_case.pipeline_strategy = PipelineStrategy::Staged;
                     benchmark_case.force_parallel = !options.automatic_openmp;
@@ -444,6 +460,24 @@ void register_avx2_mixed_pipeline_config(
                 }
             }
         }
+    }
+}
+
+template <typename FloatT>
+void register_avx512f_pipeline_configs(
+    RegistryReport& report, const Options& options, const validation::BackendDescriptor& scalar_backend,
+    const pernix::internal::dispatch_registry::StageBackendDescriptor& numeric_backend,
+    const u8 bit_width, const u32 block_bytes) {
+    using namespace pernix::internal::dispatch_registry;
+    for (const StageBackend packing_backend_id : {StageBackend::Scalar, StageBackend::X86Bmi2, StageBackend::X86Avx2}) {
+        const auto* packing_backend = find_stage_backend(packing_backend_id);
+        if (packing_backend == nullptr) continue;
+        register_mixed_pipeline_config<FloatT>(report, options, scalar_backend, numeric_backend, *packing_backend,
+                                               validation::Operation::Compress, validation::SignMode::NotApplicable,
+                                               bit_width, block_bytes);
+        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+            register_mixed_pipeline_config<FloatT>(report, options, scalar_backend, numeric_backend, *packing_backend,
+                                                   validation::Operation::Decompress, sign_mode, bit_width, block_bytes);
     }
 }
 
@@ -465,6 +499,42 @@ inline void register_stage_benchmarks(RegistryReport& report, const Options& opt
         }
         if (!stage_runtime_supported(descriptor, features)) {
             report.runtime_unavailable.emplace_back(std::string(descriptor.name) + "-stage");
+            continue;
+        }
+
+        if (descriptor.backend == StageBackend::X86Avx512F) {
+            for (const auto bits : options.bit_widths) {
+                for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                    const auto value_type = float_types[type_index];
+                    if (value_type == validation::ValueType::Float32) {
+                        register_stage_operation_config<float>(report, options, *scalar_backend, descriptor,
+                            validation::Operation::Quantize, value_type, validation::SignMode::NotApplicable,
+                            StageQuantization, static_cast<u8>(StageFloat32 | StageSignedI32), bits, 64);
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                            register_stage_operation_config<float>(report, options, *scalar_backend, descriptor,
+                                validation::Operation::Dequantize, value_type, sign_mode, StageDequantization,
+                                static_cast<u8>(StageFloat32 | (sign_mode == validation::SignMode::Signed ? StageSignedI32 : StageRawU32)),
+                                bits, 64);
+                    } else {
+                        register_stage_operation_config<double>(report, options, *scalar_backend, descriptor,
+                            validation::Operation::Quantize, value_type, validation::SignMode::NotApplicable,
+                            StageQuantization, static_cast<u8>(StageFloat64 | StageSignedI32), bits, 64);
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                            register_stage_operation_config<double>(report, options, *scalar_backend, descriptor,
+                                validation::Operation::Dequantize, value_type, sign_mode, StageDequantization,
+                                static_cast<u8>(StageFloat64 | (sign_mode == validation::SignMode::Signed ? StageSignedI32 : StageRawU32)),
+                                bits, 64);
+                    }
+                }
+                for (const auto block_bytes : options.block_sizes) {
+                    for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                        if (float_types[type_index] == validation::ValueType::Float32)
+                            register_avx512f_pipeline_configs<float>(report, options, *scalar_backend, descriptor, bits, block_bytes);
+                        else
+                            register_avx512f_pipeline_configs<double>(report, options, *scalar_backend, descriptor, bits, block_bytes);
+                    }
+                }
+            }
             continue;
         }
 
@@ -515,45 +585,45 @@ inline void register_stage_benchmarks(RegistryReport& report, const Options& opt
                     for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
                         const auto value_type = float_types[type_index];
                         if (value_type == validation::ValueType::Float32) {
-                            register_avx2_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor, descriptor,
+                            register_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor, descriptor,
                                                                        validation::Operation::Compress, validation::SignMode::NotApplicable,
                                                                        bits, block_bytes);
                             for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
-                                register_avx2_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor, descriptor,
+                                register_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor, descriptor,
                                                                            validation::Operation::Decompress, sign_mode, bits, block_bytes);
-                            register_avx2_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
+                            register_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
                                 *find_stage_backend(StageBackend::Scalar), validation::Operation::Compress,
                                 validation::SignMode::NotApplicable, bits, block_bytes);
-                            register_avx2_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
+                            register_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
                                 *find_stage_backend(StageBackend::X86Bmi2), validation::Operation::Compress,
                                 validation::SignMode::NotApplicable, bits, block_bytes);
                             for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned}) {
-                                register_avx2_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
+                                register_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
                                     *find_stage_backend(StageBackend::Scalar), validation::Operation::Decompress,
                                     sign_mode, bits, block_bytes);
-                                register_avx2_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
+                                register_mixed_pipeline_config<float>(report, options, *scalar_backend, descriptor,
                                     *find_stage_backend(StageBackend::X86Bmi2), validation::Operation::Decompress,
                                     sign_mode, bits, block_bytes);
                             }
                         } else {
-                            register_avx2_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor, descriptor,
+                            register_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor, descriptor,
                                                                         validation::Operation::Compress,
                                                                         validation::SignMode::NotApplicable, bits, block_bytes);
                             for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
-                                register_avx2_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor, descriptor,
+                                register_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor, descriptor,
                                                                             validation::Operation::Decompress, sign_mode, bits,
                                                                             block_bytes);
-                            register_avx2_mixed_pipeline_config<double>(
+                            register_mixed_pipeline_config<double>(
                                 report, options, *scalar_backend, descriptor, *find_stage_backend(StageBackend::Scalar),
                                 validation::Operation::Compress, validation::SignMode::NotApplicable, bits, block_bytes);
-                            register_avx2_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor,
+                            register_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor,
                                 *find_stage_backend(StageBackend::X86Bmi2), validation::Operation::Compress,
                                 validation::SignMode::NotApplicable, bits, block_bytes);
                             for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned}) {
-                                register_avx2_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor,
+                                register_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor,
                                     *find_stage_backend(StageBackend::Scalar), validation::Operation::Decompress,
                                     sign_mode, bits, block_bytes);
-                                register_avx2_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor,
+                                register_mixed_pipeline_config<double>(report, options, *scalar_backend, descriptor,
                                     *find_stage_backend(StageBackend::X86Bmi2), validation::Operation::Decompress,
                                     sign_mode, bits, block_bytes);
                             }

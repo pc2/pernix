@@ -19,6 +19,7 @@ namespace backend {
 struct Scalar {};
 struct BMI2 {};
 struct AVX2 {};
+struct AVX512F {};
 }  // namespace backend
 
 namespace internal::dispatch_registry {

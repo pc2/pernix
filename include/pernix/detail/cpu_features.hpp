@@ -44,6 +44,15 @@ constexpr bool avx2_usable(const bool cpu_avx2, const bool osxsave, const bool a
     return cpu_avx2 && avx_state_enabled(osxsave, avx, xcr0);
 }
 
+constexpr bool avx512_state_enabled(const bool osxsave, const bool avx, const u64 xcr0) noexcept {
+    constexpr u64 kAvx512Xcr0Mask = 0xE6U;
+    return avx_state_enabled(osxsave, avx, xcr0) && (xcr0 & kAvx512Xcr0Mask) == kAvx512Xcr0Mask;
+}
+
+constexpr bool avx512f_usable(const bool cpu_avx512f, const bool osxsave, const bool avx, const u64 xcr0) noexcept {
+    return cpu_avx512f && avx512_state_enabled(osxsave, avx, xcr0);
+}
+
 inline CpuFeatures detect_cpu_features_uncached() {
     CpuFeatures features{};
 
@@ -71,9 +80,7 @@ inline CpuFeatures detect_cpu_features_uncached() {
     if (osxsave && avx) {
         xcr0 = xgetbv(0);
     }
-    const bool zmm_enabled = (xcr0 & 0x20) != 0 && (xcr0 & 0x40) != 0 && (xcr0 & 0x80) != 0;
-    const bool avx_state   = avx_state_enabled(osxsave, avx, xcr0);
-
+    const bool avx512_state = avx512_state_enabled(osxsave, avx, xcr0);
     int max_regs[4]{};
 #if defined(_MSC_VER)
     __cpuidex(max_regs, 0, 0);
@@ -93,8 +100,8 @@ inline CpuFeatures detect_cpu_features_uncached() {
 
     features.avx2 = avx2_usable((regs[1] & (1 << 5)) != 0, osxsave, avx, xcr0);
     features.bmi2 = (regs[1] & (1 << 8)) != 0;
-    if (avx_state && zmm_enabled) {
-        features.avx512f    = (regs[1] & (1 << 16)) != 0;
+    if (avx512_state) {
+        features.avx512f    = avx512f_usable((regs[1] & (1 << 16)) != 0, osxsave, avx, xcr0);
         features.avx512dq   = (regs[1] & (1 << 29)) != 0;
         features.avx512bw   = (regs[1] & (1 << 30)) != 0;
         features.avx512vl   = (regs[1] & (1 << 31)) != 0;

@@ -41,7 +41,8 @@ modes.
 The scalar backend packs and unpacks with a portable word-at-a-time bitstream reader and writer. The serialized block
 is not a native integer dump. Fused SIMD codecs remain limited to the widths and layouts their kernels support;
 automatic fused dispatch falls back to scalar for widths 25–32. The independent BMI2 and AVX2 stage APIs support all
-widths 1–32 and all five block sizes. An explicit SIMD request for an unavailable configuration returns
+widths 1–32 and all five block sizes. AVX-512F adds independent float quantization and dequantization stages for widths
+1–32. An explicit SIMD request for an unavailable configuration returns
 `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
 
 ## Quantization And Scale
@@ -150,6 +151,70 @@ The existing AVX2 quantizer preserves scalar rounding, saturation, NaN, infinity
 behavior. All four stages compose through the existing generic staged pipelines, including AVX2+AVX2, Scalar+AVX2,
 AVX2+Scalar, AVX2+BMI2, and BMI2+AVX2 combinations. Sequential and optional OpenMP policies use the production batch
 executor. The legacy `pernix::Backend::X86Avx2` fused codec remains available independently.
+
+On x86-64 builds with `-Dx86_avx512f=enabled`, `pernix::backend::AVX512F` provides independent quantization and
+dequantization for float32 and float64, widths 1–32, signed int32 values, and the full raw uint32 range. It does not
+provide packing or unpacking; staged pipelines can select Scalar, BMI2, or AVX2 independently for those integer stages.
+The feature has its own compiled target, uses `-mavx512f` without enabling additional AVX-512 extensions, and does not
+depend on the AVX2 or BMI2 build options. Runtime dispatch requires CPUID AVX-512F and OS support for the complete
+XMM/YMM/opmask/ZMM state. The API preserves the scalar saturation and NaN rules, honors the active rounding mode, and
+uses native unsigned integer-to-float conversions for raw uint32 dequantization. Quantization multiplies in the input
+precision, maps NaN to zero, saturates infinities, preserves width-one `[0, 1]` behavior and the full signed width-32
+range, and uses masked tails after 16-lane float32 or 8-lane float64 vector loops.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+int main() {
+    constexpr unsigned bits = 12;
+    constexpr std::size_t block_bytes = 64;
+    constexpr std::size_t values = block_bytes * 8 / bits;
+    constexpr float inverse_scale = 16.0F;
+    constexpr float scale = 1.0F / inverse_scale;
+
+    std::array<float, values> input{}, signed_result{}, unsigned_result{};
+    std::array<std::int32_t, values> signed_codes{};
+    std::array<std::uint32_t, values> raw_codes{};
+    for (std::size_t i = 0; i < values; ++i) {
+        input[i] = static_cast<float>(i) / 8.0F - 2.0F;
+        raw_codes[i] = 0x80000000U + static_cast<std::uint32_t>(i);
+    }
+
+    using Quantizer = pernix::Quantizer<pernix::backend::AVX512F, 12, float>;
+    using Dequantizer = pernix::Dequantizer<pernix::backend::AVX512F, 12, float>;
+
+    if (Quantizer::quantize(input, inverse_scale, signed_codes) != PERNIX_STATUS_OK) return 1;
+    if (Dequantizer::dequantize<std::int32_t>(signed_codes, scale, signed_result) != PERNIX_STATUS_OK) return 2;
+    if (Dequantizer::dequantize<std::uint32_t>(raw_codes, scale, unsigned_result) != PERNIX_STATUS_OK) return 3;
+
+    std::array<std::uint8_t, block_bytes> scalar_packed{}, bmi2_packed{}, avx2_packed{};
+    using ScalarCompressor = pernix::StagedCompressor<
+        pernix::backend::AVX512F, pernix::backend::Scalar,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, bits, block_bytes, float>;
+    using Bmi2Compressor = pernix::StagedCompressor<
+        pernix::backend::AVX512F, pernix::backend::BMI2,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, bits, block_bytes, float>;
+    using Avx2Compressor = pernix::StagedCompressor<
+        pernix::backend::AVX512F, pernix::backend::AVX2,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, bits, block_bytes, float>;
+    if (ScalarCompressor::compress(input, inverse_scale, scalar_packed) != PERNIX_STATUS_OK) return 4;
+    if (Bmi2Compressor::compress(input, inverse_scale, bmi2_packed) != PERNIX_STATUS_OK) return 5;
+    if (Avx2Compressor::compress(input, inverse_scale, avx2_packed) != PERNIX_STATUS_OK) return 6;
+
+    std::array<float, values> avx2_restored{};
+    using Avx2UnpackAvx512FDequantizer = pernix::StagedDecompressor<
+        pernix::backend::AVX2, pernix::backend::AVX512F,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy, bits, block_bytes, float>;
+    if (Avx2UnpackAvx512FDequantizer::decompress(avx2_packed, scale, avx2_restored, true) != PERNIX_STATUS_OK) return 7;
+}
+```
+
+Build the compiled stages with `-Dx86_avx512f=enabled`; the example's mixed BMI2 and AVX2 calls also require their
+respective build options and runtime CPU support. The AVX512F stage itself does not require the AVX2 or BMI2 options.
 
 ### Independent AVX2 stage example
 

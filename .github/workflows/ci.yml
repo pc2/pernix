@@ -203,6 +203,44 @@ jobs:
             --benchmark_filter='^cpu/x86-avx2\+x86-avx2/(compress|decompress)/kernel/.*pipeline:staged.*/sequential/real_time$' \
             --benchmark_min_time=0.001s --benchmark_repetitions=1
 
+  x86_64-avx512f-stages:
+    name: x86-64 AVX-512F numeric stages without AVX2 or BMI2
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++
+
+      - name: Configure AVX-512F stages only
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-avx512f-stages --buildtype=release -Dtests=enabled -Dbenchmarks=enabled -Dopenmp=enabled
+          -Dx86_avx2=disabled -Dx86_bmi2=disabled -Dx86_avx512f=enabled -Dx86_avx512_vbmi=disabled -Darm64=disabled
+
+      - name: Build AVX-512F stages
+        run: meson compile -C build-avx512f-stages
+
+      - name: Test AVX-512F stages when runner supports them
+        run: meson test -C build-avx512f-stages --print-errorlogs
+
+      - name: Smoke AVX-512F numeric and mixed pipeline benchmarks
+        run: |
+          if ! grep -qw avx512f /proc/cpuinfo; then
+            echo "AVX-512F runtime unavailable; compile and capability tests still ran"
+            exit 0
+          fi
+          build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
+            --pernix-bits=1,12,24,25,31,32 --pernix-blocks=64 \
+            --pernix-sizes=4096 --pernix-threads=1,2 \
+            --benchmark_filter='^cpu/.*x86-avx512f.*/kernel/.*' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1
+
   fallback-only:
     name: fallback-only release
     runs-on: ubuntu-latest

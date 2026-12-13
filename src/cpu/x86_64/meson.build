@@ -5,7 +5,7 @@ endif
 x86_enabled = host_arch == 'x86_64' and not x86_parent_option.disabled()
 
 if not x86_enabled
-  foreach option_name : ['x86_avx2', 'x86_bmi2', 'x86_avx512_vbmi']
+  foreach option_name : ['x86_avx2', 'x86_bmi2', 'x86_avx512f', 'x86_avx512_vbmi']
     if get_option(option_name).enabled()
       error(option_name + '=enabled requires x86_64=enabled on an x86-64 target')
     endif
@@ -14,6 +14,34 @@ endif
 
 if not x86_enabled
   subdir_done()
+endif
+
+avx512f_option = get_option('x86_avx512f')
+avx512f_flag = '-mavx512f'
+avx512f_supported = cpp_compiler.get_id() != 'msvc' and cpp_compiler.has_argument(avx512f_flag)
+if avx512f_option.enabled() and not avx512f_supported
+  error('x86_avx512f=enabled but the C++ compiler does not support ' + avx512f_flag)
+endif
+avx512f_enabled = not avx512f_option.disabled() and avx512f_supported
+if avx512f_enabled
+  avx512f_stage_cpp_args = common_cpp_args + [
+    '-DPERNIX_BUILD_X86_AVX512F_STAGES=1', '-DPERNIX_BUILD_X86_AVX512F_STAGE_OBJECT=1', avx512f_flag,
+    '-ffp-contract=off', '-fno-lto',
+  ]
+  if get_option('default_library') != 'static'
+    avx512f_stage_cpp_args += ['-DPERNIX_SHARED=1']
+  endif
+  avx512f_stage_target = static_library(
+    '_pernix_x86_avx512f_stages',
+    files('avx512f/stage.cpp'),
+    include_directories: project_include,
+    cpp_args: avx512f_stage_cpp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx512f_stage_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX512F_STAGES=1']
+  compiled_backends += ['x86-avx512f-stage']
 endif
 
 avx2_option = get_option('x86_avx2')

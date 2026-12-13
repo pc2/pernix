@@ -32,6 +32,7 @@ compiled_tests = executable(
     'execution_codec_tests.cpp',
     'bmi2_stage_tests.cpp',
     'avx2_stage_tests.cpp',
+    'avx512f_stage_tests.cpp',
     'avx2_packing_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,

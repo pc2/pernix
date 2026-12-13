@@ -55,7 +55,8 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
         backend_name = std::string(benchmark_case.stage_backend->name);
         if (benchmark_case.operation == validation::Operation::Compress || benchmark_case.operation == validation::Operation::Decompress) {
             if (benchmark_case.stage_backend_secondary != nullptr &&
-                benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::X86Avx2) {
+                (benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::X86Avx2 ||
+                 benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::X86Avx512F)) {
                 const std::string first = benchmark_case.operation == validation::Operation::Compress
                                               ? std::string(benchmark_case.stage_backend->name)
                                               : std::string(benchmark_case.stage_backend_secondary->name);

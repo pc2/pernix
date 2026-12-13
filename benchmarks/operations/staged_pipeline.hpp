@@ -42,6 +42,10 @@ const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions
             return pipeline_support::select_staged_pipeline<FloatT, backend::AVX2, backend::AVX2,
                                                               backend::AVX512F, backend::AVX512F>(benchmark_case.bit_width,
                                                                                                    benchmark_case.block_bytes);
+        if (packing_backend == StageBackend::X86Avx512VBMI)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::AVX512VBMI, backend::AVX512VBMI,
+                                                              backend::AVX512F, backend::AVX512F>(benchmark_case.bit_width,
+                                                                                                   benchmark_case.block_bytes);
         return nullptr;
     }
     if (benchmark_case.stage_backend->backend == StageBackend::X86Avx2) {
@@ -60,6 +64,16 @@ const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions
             return pipeline_support::select_staged_pipeline<FloatT, backend::AVX2, backend::AVX2, backend::AVX2, backend::AVX2>(
                 benchmark_case.bit_width, benchmark_case.block_bytes);
         }
+        if (benchmark_case.stage_backend_secondary->backend == StageBackend::X86Avx512VBMI) {
+            return pipeline_support::select_staged_pipeline<FloatT, backend::AVX512VBMI, backend::AVX512VBMI,
+                                                              backend::AVX2, backend::AVX2>(benchmark_case.bit_width,
+                                                                                             benchmark_case.block_bytes);
+        }
+    }
+    if (benchmark_case.stage_backend->backend == StageBackend::X86Avx512VBMI) {
+        return pipeline_support::select_staged_pipeline<FloatT, backend::AVX512VBMI, backend::AVX512VBMI,
+                                                          backend::Scalar, backend::Scalar>(benchmark_case.bit_width,
+                                                                                             benchmark_case.block_bytes);
     }
     return nullptr;
 }

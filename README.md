@@ -42,7 +42,8 @@ The scalar backend packs and unpacks with a portable word-at-a-time bitstream re
 is not a native integer dump. Fused SIMD codecs remain limited to the widths and layouts their kernels support;
 automatic fused dispatch falls back to scalar for widths 25–32. The independent BMI2 and AVX2 stage APIs support all
 widths 1–32 and all five block sizes. AVX-512F adds independent float quantization and dequantization stages for widths
-1–32. An explicit SIMD request for an unavailable configuration returns
+1–32, while AVX-512VBMI adds independent signed/raw packing and raw unpacking for the same widths and block sizes.
+Those stages compose through the existing pipeline API. An explicit SIMD request for an unavailable configuration returns
 `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
 
 ## Quantization And Scale
@@ -153,10 +154,10 @@ AVX2+Scalar, AVX2+BMI2, and BMI2+AVX2 combinations. Sequential and optional Open
 executor. The legacy `pernix::Backend::X86Avx2` fused codec remains available independently.
 
 On x86-64 builds with `-Dx86_avx512f=enabled`, `pernix::backend::AVX512F` provides independent quantization and
-dequantization for float32 and float64, widths 1–32, signed int32 values, and the full raw uint32 range. It does not
-provide packing or unpacking; staged pipelines can select Scalar, BMI2, or AVX2 independently for those integer stages.
-The feature has its own compiled target, uses `-mavx512f` without enabling additional AVX-512 extensions, and does not
-depend on the AVX2 or BMI2 build options. Runtime dispatch requires CPUID AVX-512F and OS support for the complete
+dequantization for float32 and float64, widths 1–32, signed int32 values, and the full raw uint32 range. Packing and
+unpacking are independently selectable; staged pipelines can use Scalar, BMI2, AVX2, or AVX-512VBMI for those integer
+stages. The floating-point feature has its own compiled target, uses `-mavx512f` without enabling additional AVX-512
+extensions, and does not depend on the AVX2 or BMI2 build options. Runtime dispatch requires CPUID AVX-512F and OS support for the complete
 XMM/YMM/opmask/ZMM state. The API preserves the scalar saturation and NaN rules, honors the active rounding mode, and
 uses native unsigned integer-to-float conversions for raw uint32 dequantization. Quantization multiplies in the input
 precision, maps NaN to zero, saturates infinities, preserves width-one `[0, 1]` behavior and the full signed width-32
@@ -215,6 +216,90 @@ int main() {
 
 Build the compiled stages with `-Dx86_avx512f=enabled`; the example's mixed BMI2 and AVX2 calls also require their
 respective build options and runtime CPU support. The AVX512F stage itself does not require the AVX2 or BMI2 options.
+
+### Independent AVX-512VBMI packing and unpacking
+
+On x86-64 builds with `-Dx86_avx512_vbmi=enabled`, `pernix::backend::AVX512VBMI` supplies signed `int32_t` and raw
+`uint32_t` packing plus raw `uint32_t` unpacking for widths 1–32 and 64-, 128-, 256-, 512-, and 1024-byte blocks.
+It is a compiled-library stage; consumers do not need global AVX-512 compiler flags. The stage requires AVX-512F,
+AVX-512BW, and AVX-512VBMI, plus OS support for XMM/YMM/opmask/ZMM state. It does not require AVX-512VBMI2, DQ, VL,
+AVX2, or BMI2. A checked operation returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION` when the CPU or OS cannot safely
+execute it. The legacy fused VBMI codec remains a separate dispatcher backend.
+
+The integer kernel processes 16 values in a ZMM register and uses full-width `VPERMB` permutations for byte gather and
+compaction. Masked byte loads and stores cover the exact packed span; final partial groups use bounded scalar handling.
+Signed packing preserves the low `N` two's-complement bits, raw packing masks to `N` bits, and unpacking returns
+zero-extended raw values. The code below demonstrates direct signed and raw packing, raw unpacking, AVX-512F+VBMI and
+AVX2+VBMI compression/decompression, Scalar+VBMI compression, and VBMI+Scalar decompression.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+int main() {
+    constexpr unsigned bits = 12;
+    constexpr std::size_t block_bytes = 64;
+    constexpr std::size_t values = block_bytes * 8 / bits;
+    constexpr float inverse_scale = 4.0F;
+    constexpr float scale = 1.0F / inverse_scale;
+
+    std::array<std::int32_t, values> signed_values{};
+    std::array<std::uint32_t, values> raw_values{}, unpacked{};
+    std::array<std::uint8_t, block_bytes> signed_packed{}, raw_packed{};
+    std::array<float, values> input{}, f_vbmi_output{}, avx2_vbmi_output{}, scalar_output{};
+    std::array<std::uint8_t, block_bytes> f_vbmi_compressed{}, avx2_vbmi_compressed{}, scalar_vbmi_compressed{};
+    for (std::size_t i = 0; i < values; ++i) {
+        signed_values[i] = static_cast<std::int32_t>(i) - 20;
+        raw_values[i] = 0xfedc0000U + static_cast<std::uint32_t>(i);
+        input[i] = static_cast<float>(i) / 8.0F - 2.0F;
+    }
+
+    using SignedPacker = pernix::Packer<pernix::backend::AVX512VBMI, bits, block_bytes, std::int32_t>;
+    using RawPacker = pernix::Packer<pernix::backend::AVX512VBMI, bits, block_bytes, std::uint32_t>;
+    using RawUnpacker = pernix::Unpacker<pernix::backend::AVX512VBMI, bits, block_bytes>;
+    auto status = SignedPacker::pack(signed_values, signed_packed);
+    if (status == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) return 0;
+    if (status != PERNIX_STATUS_OK) return 1;
+    if (RawPacker::pack(raw_values, raw_packed) != PERNIX_STATUS_OK) return 2;
+    if (RawUnpacker::unpack(raw_packed, unpacked) != PERNIX_STATUS_OK) return 3;
+
+    using Avx512FAndVbmiCompressor = pernix::StagedCompressor<
+        pernix::backend::AVX512F, pernix::backend::AVX512VBMI,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, bits, block_bytes, float>;
+    using VbmiAndAvx512FDecompressor = pernix::StagedDecompressor<
+        pernix::backend::AVX512VBMI, pernix::backend::AVX512F,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy, bits, block_bytes, float>;
+    if (Avx512FAndVbmiCompressor::compress(input, inverse_scale, f_vbmi_compressed) != PERNIX_STATUS_OK) return 4;
+    if (VbmiAndAvx512FDecompressor::decompress(f_vbmi_compressed, scale, f_vbmi_output, true) != PERNIX_STATUS_OK) return 5;
+
+    using Avx2AndVbmiCompressor = pernix::StagedCompressor<
+        pernix::backend::AVX2, pernix::backend::AVX512VBMI,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, bits, block_bytes, float>;
+    using VbmiAndAvx2Decompressor = pernix::StagedDecompressor<
+        pernix::backend::AVX512VBMI, pernix::backend::AVX2,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy, bits, block_bytes, float>;
+    if (Avx2AndVbmiCompressor::compress(input, inverse_scale, avx2_vbmi_compressed) != PERNIX_STATUS_OK) return 8;
+    if (VbmiAndAvx2Decompressor::decompress(avx2_vbmi_compressed, scale, avx2_vbmi_output, true) != PERNIX_STATUS_OK) return 9;
+
+    using ScalarAndVbmiCompressor = pernix::StagedCompressor<
+        pernix::backend::Scalar, pernix::backend::AVX512VBMI,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, bits, block_bytes, float>;
+    using VbmiAndScalarDecompressor = pernix::StagedDecompressor<
+        pernix::backend::AVX512VBMI, pernix::backend::Scalar,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy, bits, block_bytes, float>;
+    if (ScalarAndVbmiCompressor::compress(input, inverse_scale, scalar_vbmi_compressed) != PERNIX_STATUS_OK) return 6;
+    if (VbmiAndScalarDecompressor::decompress(scalar_vbmi_compressed, scale, scalar_output, true) != PERNIX_STATUS_OK) return 7;
+    return 0;
+}
+```
+
+Enable only the independent VBMI integer stage with `-Dx86_avx512_vbmi=enabled -Dx86_avx512f=disabled`; the latter
+controls the separate floating-point backend, not the AVX-512F instructions required by VBMI. For the complete AVX-512F
+pipeline, enable both options. AVX2+VBMI pipelines also require `-Dx86_avx2=enabled`; AVX2 and BMI2 stages are
+independently controlled by `x86_avx2` and `x86_bmi2`.
 
 ### Independent AVX2 stage example
 
@@ -686,6 +771,13 @@ meson setup build-bmi2-stages -Dx86_avx2=disabled -Dx86_bmi2=enabled
 # Build the independent AVX2 stages without BMI2
 meson setup build-avx2-stages -Dx86_avx2=enabled -Dx86_bmi2=disabled
 
+# Build independent VBMI packing without the AVX-512F numeric stage
+meson setup build-vbmi-stages -Dx86_avx512_vbmi=enabled -Dx86_avx512f=disabled \
+  -Dx86_avx2=disabled -Dx86_bmi2=disabled
+
+# Build both independent AVX-512F numeric and VBMI integer stages
+meson setup build-avx512-pipeline -Dx86_avx512f=enabled -Dx86_avx512_vbmi=enabled
+
 # Optional Fortran binding, tests, and example
 meson setup build-fortran -Dfortran=enabled -Dtests=enabled -Dexamples=true
 
@@ -778,6 +870,18 @@ size) to change the matrix block size, or `PERNIX_TEST_REQUIRED_BACKENDS` to req
 
 Meson's built-in `b_sanitize`, `b_coverage`, and `b_lto` options control instrumentation. With gcovr available, run
 `meson compile -C build-coverage coverage` to create a coverage report.
+
+To execute the VBMI tests on a machine without native VBMI, use Intel Software Development Emulator (SDE) with an
+Ice Lake profile. The script runs only the backend-specific test group and leaves capability checks enabled:
+
+```bash
+SDE_BIN=/path/to/sde64 scripts/run-avx512vbmi-sde-tests.sh \
+  build-vbmi-stages/tests/pernix-tests -icl
+```
+
+The same build can be tested natively with `meson test -C build-vbmi-stages --print-errorlogs`; unsupported VBMI
+operations must return `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION` without executing the stage instructions. SDE is for
+functional and instruction-level validation only; its timing is not representative of native performance.
 
 ## Limitations
 

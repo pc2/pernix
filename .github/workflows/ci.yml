@@ -241,6 +241,71 @@ jobs:
             --benchmark_filter='^cpu/.*x86-avx512f.*/kernel/.*' \
             --benchmark_min_time=0.001s --benchmark_repetitions=1
 
+  x86_64-avx512vbmi-stages:
+    name: x86-64 AVX-512VBMI packing stages (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ clang
+
+      - name: Configure AVX-512VBMI packing stages
+        env:
+          CC: ccache ${{ matrix.cc }}
+          CXX: ccache ${{ matrix.cxx }}
+        run: >-
+          meson setup build-avx512vbmi-stages --buildtype=release -Dtests=enabled -Dbenchmarks=enabled -Dopenmp=enabled
+          -Dx86_avx2=disabled -Dx86_bmi2=disabled -Dx86_avx512f=disabled -Dx86_avx512_vbmi=enabled -Darm64=disabled
+
+      - name: Build AVX-512VBMI packing stages
+        run: meson compile -C build-avx512vbmi-stages
+
+      - name: Test AVX-512VBMI packing stages when runner supports them
+        run: meson test -C build-avx512vbmi-stages --print-errorlogs
+
+      - name: Smoke VBMI packing and mixed-pipeline benchmarks
+        run: |
+          if ! grep -qw avx512f /proc/cpuinfo || ! grep -qw avx512bw /proc/cpuinfo || ! grep -qw avx512vbmi /proc/cpuinfo; then
+            echo "AVX-512VBMI runtime unavailable; compile and capability tests still ran"
+            exit 0
+          fi
+          build-avx512vbmi-stages/benchmarks/pernix-bench --pernix-suite=full \
+            --pernix-bits=1,8,16,24,25,31,32 --pernix-blocks=64 \
+            --pernix-sizes=4096 --pernix-threads=1,2 \
+            --benchmark_filter='^cpu/(x86-avx512vbmi/(pack|unpack)|scalar\+x86-avx512vbmi/(compress|decompress))/kernel/.*' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1
+
+      - name: Configure AVX-512F and VBMI composition (GCC)
+        if: matrix.compiler == 'gcc'
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-avx512f-vbmi --buildtype=release -Dtests=enabled -Dbenchmarks=disabled -Dopenmp=enabled
+          -Dx86_avx2=disabled -Dx86_bmi2=disabled -Dx86_avx512f=enabled -Dx86_avx512_vbmi=enabled -Darm64=disabled
+
+      - name: Build AVX-512F and VBMI composition (GCC)
+        if: matrix.compiler == 'gcc'
+        run: meson compile -C build-avx512f-vbmi
+
+      - name: Test AVX-512F and VBMI composition when supported (GCC)
+        if: matrix.compiler == 'gcc'
+        run: meson test -C build-avx512f-vbmi --print-errorlogs
+
   fallback-only:
     name: fallback-only release
     runs-on: ubuntu-latest
@@ -297,7 +362,7 @@ jobs:
           CXX: ccache g++
         run: >-
           meson setup build-sanitizers --buildtype=debug -Db_sanitize=address,undefined -Dtests=enabled
-          -Dx86_avx2=disabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=disabled -Darm64=disabled
+          -Dx86_avx2=disabled -Dx86_bmi2=enabled -Dx86_avx512_vbmi=enabled -Darm64=disabled
 
       - name: Build sanitizers
         run: meson compile -C build-sanitizers

@@ -27,6 +27,8 @@ inline void run_unpack(benchmark::State& state, const BenchmarkCase benchmark_ca
             stages = stage_support::select_unpack<backend::BMI2>(benchmark_case.bit_width, benchmark_case.block_bytes);
         } else if (benchmark_case.stage_backend->backend == StageBackend::X86Avx2) {
             stages = stage_support::select_unpack<backend::AVX2>(benchmark_case.bit_width, benchmark_case.block_bytes);
+        } else if (benchmark_case.stage_backend->backend == StageBackend::X86Avx512VBMI) {
+            stages = stage_support::select_unpack<backend::AVX512VBMI>(benchmark_case.bit_width, benchmark_case.block_bytes);
         }
     }
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {

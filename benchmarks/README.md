@@ -28,16 +28,18 @@ Current callable operations are:
 | Decompression | Scalar fused and staged; AVX2/BMI2 fused when available | f32, f64 | Signed, unsigned | Yes |
 | Quantization | Scalar and independent AVX2 and AVX-512F stages | f32, f64 | Not applicable | Whole span |
 | Dequantization | Scalar and independent AVX2 and AVX-512F stages | f32, f64 | Signed i32, unsigned u32 | Whole span |
-| Packing | Scalar and independent BMI2 and AVX2 stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
-| Unpacking | Scalar and independent BMI2 and AVX2 stages | Raw u32 | Not applicable | One or multiple blocks |
-| Mixed staged codec | Scalar, AVX2, AVX-512F, and BMI2 stage combinations | f32, f64 | Signed, unsigned decode | Yes |
+| Packing | Scalar and independent BMI2, AVX2, and AVX-512VBMI stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
+| Unpacking | Scalar and independent BMI2, AVX2, and AVX-512VBMI stages | Raw u32 | Not applicable | One or multiple blocks |
+| Mixed staged codec | Scalar, AVX2, AVX-512F, AVX-512VBMI, and BMI2 stage combinations | f32, f64 | Signed, unsigned decode | Yes |
 
 The scalar benchmark matrix covers widths 1–32, float32 and float64, signed and unsigned decode, and block sizes 64,
 128, 256, 512, and 1024 bytes. Quantize/dequantize operate on a fixed 64-byte value group, so their names omit block
 size. Fused SIMD codec kernels remain limited to widths 1–24 and their registered layouts. Automatic dispatch selects
 the scalar backend for widths 25–32. The independent BMI2 and AVX2 integer stages support widths 1–32 and all five
-block sizes. AVX-512F stages support float quantization and signed or full-range unsigned dequantization at widths 1–32;
-they do not expose integer packing or unpacking. Existing fused AVX2 compression has partial-store boundary cases that can write outside some compressed
+block sizes. AVX-512F stages support float quantization and signed or full-range unsigned dequantization at widths 1–32.
+The independent AVX-512VBMI packing stage supports signed i32 and raw u32 input plus raw u32 unpacking at widths 1–32
+and all five block sizes. It is compiled separately with AVX-512F, AVX-512BW, and AVX-512VBMI; it does not require
+AVX-512DQ, AVX-512VL, AVX2, or BMI2. Existing fused AVX2 compression has partial-store boundary cases that can write outside some compressed
 blocks; those configurations are filtered by the same per-width capability masks used by production dispatch.
 
 Fused compression/decompression keeps the existing benchmark names. Staged cases add `/pipeline:staged` to the name,
@@ -46,10 +48,12 @@ for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/siz
 block size, sign mode, and workload size when comparing strategies. The `single` workload reports per-block latency; a
 multi-block workload includes contiguous batch processing.
 
-Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, and `cpu/x86-avx512f/...`. AVX2 packing benchmarks
-cover signed `i32` and raw `u32`; AVX2 unpacking returns raw `u32`. Mixed staged codec names include combinations such as
+Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, `cpu/x86-avx512f/...`, and
+`cpu/x86-avx512vbmi/...`. AVX2 and AVX-512VBMI packing benchmarks cover signed `i32` and raw `u32`; unpacking returns
+raw `u32`. Mixed staged codec names include combinations such as
 `cpu/x86-avx2+x86-avx2/...`, `cpu/scalar+x86-avx2/...`, `cpu/x86-avx2+scalar/...`, and
-`cpu/x86-avx512f+x86-bmi2/...`. For decompression, the numeric stage follows the unpack stage in the name, such as
+`cpu/x86-avx512f+x86-bmi2/...`, `cpu/x86-avx512f+x86-avx512vbmi/...`, and
+`cpu/scalar+x86-avx512vbmi/...`. For decompression, the numeric stage follows the unpack stage in the name, such as
 `cpu/x86-avx2+x86-avx512f/...`. These forms share the existing workload sizes, oracle preflight, API/kernel modes, and
 sequential/OpenMP policies.
 
@@ -102,6 +106,11 @@ meson compile -C build-avx2-stages
 meson setup build-avx512f-stages --buildtype=release -Dbenchmarks=enabled \
   -Dx86_avx2=disabled -Dx86_bmi2=disabled -Dx86_avx512f=enabled
 meson compile -C build-avx512f-stages
+
+# Independent AVX-512VBMI packing stages without AVX2 or BMI2
+meson setup build-avx512vbmi-stages --buildtype=release -Dbenchmarks=enabled \
+  -Dx86_avx2=disabled -Dx86_bmi2=disabled -Dx86_avx512f=disabled -Dx86_avx512_vbmi=enabled
+meson compile -C build-avx512vbmi-stages
 
 # Profiling-friendly build
 meson setup build-profile --buildtype=debugoptimized -Dbenchmarks=enabled -Dprofiling=true
@@ -217,19 +226,27 @@ build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
 build-avx2-stages/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/scalar\+x86-avx2/decompress/kernel/f32/signed/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
 
+# AVX-512VBMI independent packing and unpacking
+build-avx512vbmi-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx512vbmi/pack/kernel/i32/bits:24/block:64/size:262144/sequential/real_time$'
+build-avx512vbmi-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx512vbmi/unpack/kernel/u32/bits:24/block:64/size:262144/sequential/real_time$'
+
 # AVX-512F quantization and signed/unsigned dequantization
 build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/x86-avx512f/quantize/kernel/f32/bits:12/size:262144/sequential/real_time$'
 build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/x86-avx512f/dequantize/kernel/f32/(signed|unsigned)/bits:12/size:262144/sequential/real_time$'
 
-# AVX-512F quantization with Scalar, BMI2, or AVX2 packing
+# AVX-512F quantization with Scalar, BMI2, AVX2, or AVX-512VBMI packing
 build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/x86-avx512f\+scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
 build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/x86-avx512f\+x86-bmi2/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
 build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
   --benchmark_filter='^cpu/x86-avx512f\+x86-avx2/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
+build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \
+  --benchmark_filter='^cpu/x86-avx512f\+x86-avx512vbmi/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:262144/sequential/real_time$'
 
 # AVX2 unpacking with AVX-512F dequantization
 build-avx512f-stages/benchmarks/pernix-bench --pernix-suite=full \

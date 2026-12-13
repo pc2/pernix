@@ -152,3 +152,42 @@ if avx512_enabled
   backend_definitions += ['-DPERNIX_BUILD_X86_AVX512_VBMI=1']
   compiled_backends += ['x86-avx512-vbmi']
 endif
+
+# Keep the independent packing/unpacking stage in a separate object with only
+# the ISA features used by its kernels. Explicitly disable AVX-512VL so
+# compiler-generated masked helpers cannot raise the runtime requirements.
+# The vector kernels use explicit intrinsics; disable compiler auto-vectorizing
+# scalar tails so those paths cannot acquire unrelated AVX2 instructions.
+# The legacy fused codec above retains its historical DQ/VL requirements.
+avx512_stage_flags = cpp_compiler.get_id() == 'msvc' ? [] : [
+  '-mavx512f', '-mavx512bw', '-mavx512vbmi', '-mno-avx512vl',
+]
+if cpp_compiler.get_id() == 'clang'
+  avx512_stage_vector_flags = ['-fno-vectorize', '-fno-slp-vectorize']
+elif cpp_compiler.get_id() == 'gcc'
+  avx512_stage_vector_flags = ['-fno-tree-vectorize', '-fno-tree-slp-vectorize']
+else
+  avx512_stage_vector_flags = []
+endif
+avx512_stage_supported = cpp_compiler.get_id() != 'msvc' and cpp_compiler.has_multi_arguments(avx512_stage_flags)
+if avx512_enabled and avx512_stage_supported
+  avx512_stage_cpp_args = common_cpp_args + [
+    '-DPERNIX_BUILD_X86_AVX512VBMI_STAGES=1', '-DPERNIX_BUILD_X86_AVX512VBMI_STAGE_OBJECT=1',
+  ] + avx512_stage_flags + avx512_stage_vector_flags + ['-fno-lto']
+  if get_option('default_library') != 'static'
+    avx512_stage_cpp_args += ['-DPERNIX_SHARED=1']
+  endif
+  avx512_stage_target = static_library(
+    '_pernix_x86_avx512vbmi_stages',
+    files('avx512vbmi/packing.cpp', 'avx512vbmi/unpacking.cpp'),
+    include_directories: project_include,
+    cpp_args: avx512_stage_cpp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx512_stage_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX512VBMI_STAGES=1']
+  compiled_backends += ['x86-avx512vbmi-stage']
+elif avx512_enabled
+  message('The legacy AVX-512VBMI codec is enabled, but independent F+BW+VBMI stage flags are unavailable; VBMI stages are not compiled')
+endif

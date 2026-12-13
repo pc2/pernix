@@ -343,6 +343,71 @@ TEST(Arm64NeonStageTest, OpenMpBatchResultsMatchSequentialResults) {
     EXPECT_EQ(decoded, oracle);
 }
 
+template <typename FloatT>
+void verify_openmp_pipeline_execution() {
+    constexpr unsigned kBits = 17;
+    constexpr std::size_t kBlockBytes = 64;
+    constexpr u32 kBlocks = 7;
+    using Layout = pernix::detail::BlockLayout<kBits, kBlockBytes>;
+    using Compressor = pernix::StagedCompressor<pernix::backend::NEON, pernix::backend::NEON,
+                                                pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+                                                kBits, kBlockBytes, FloatT>;
+    using Decompressor = pernix::StagedDecompressor<pernix::backend::NEON, pernix::backend::NEON,
+                                                    pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy,
+                                                    kBits, kBlockBytes, FloatT>;
+    std::vector<FloatT> input(Layout::values * kBlocks);
+    for (std::size_t index = 0; index < input.size(); ++index) {
+        const auto whole = static_cast<i32>((index * 37U) % 12000U) - 6000;
+        input[index] = static_cast<FloatT>(whole) + FloatT{0.5};
+    }
+
+    RoundingGuard rounding_guard;
+    for (const int mode : {FE_DOWNWARD, FE_UPWARD}) {
+        ASSERT_EQ(std::fesetround(mode), 0);
+        std::vector<u8> sequential_bytes(kBlockBytes * kBlocks), parallel_bytes(sequential_bytes.size());
+        ASSERT_EQ((Compressor::compress_blocks(input, FloatT{1}, sequential_bytes, kBlocks)), PERNIX_STATUS_OK);
+        pernix::execution::Report compress_report;
+        ASSERT_EQ((Compressor::compress_blocks(
+                      input, FloatT{1}, parallel_bytes, kBlocks,
+                      pernix::execution::OpenMP{.threads = 4, .min_bytes_per_thread = 0, .force_parallel = true},
+                      &compress_report)),
+                  PERNIX_STATUS_OK);
+        EXPECT_EQ(parallel_bytes, sequential_bytes);
+        EXPECT_EQ(compress_report.effective, pernix::execution::EffectivePolicy::OpenMPExecution);
+        EXPECT_EQ(compress_report.requested_threads, 4U);
+        EXPECT_EQ(compress_report.actual_threads, 4U);
+
+        std::vector<FloatT> sequential_signed(input.size()), parallel_signed(input.size());
+        ASSERT_EQ((Decompressor::decompress_blocks(sequential_bytes, FloatT{1}, sequential_signed, kBlocks, true)),
+                  PERNIX_STATUS_OK);
+        pernix::execution::Report signed_report;
+        ASSERT_EQ((Decompressor::decompress_blocks(
+                      parallel_bytes, FloatT{1}, parallel_signed, kBlocks, true,
+                      pernix::execution::OpenMP{.threads = 2, .min_bytes_per_thread = 0, .force_parallel = true},
+                      &signed_report)),
+                  PERNIX_STATUS_OK);
+        EXPECT_EQ(parallel_signed, sequential_signed);
+        EXPECT_EQ(signed_report.effective, pernix::execution::EffectivePolicy::OpenMPExecution);
+        EXPECT_EQ(signed_report.requested_threads, 2U);
+        EXPECT_EQ(signed_report.actual_threads, 2U);
+
+        std::vector<FloatT> sequential_unsigned(input.size()), parallel_unsigned(input.size());
+        ASSERT_EQ((Decompressor::decompress_blocks(sequential_bytes, FloatT{1}, sequential_unsigned, kBlocks, false)),
+                  PERNIX_STATUS_OK);
+        ASSERT_EQ((Decompressor::decompress_blocks(
+                      parallel_bytes, FloatT{1}, parallel_unsigned, kBlocks, false,
+                      pernix::execution::OpenMP{.threads = 2, .min_bytes_per_thread = 0, .force_parallel = true})),
+                  PERNIX_STATUS_OK);
+        EXPECT_EQ(parallel_unsigned, sequential_unsigned);
+    }
+}
+
+TEST(Arm64NeonStageTest, OpenMpCompletePipelinesMatchSequentialAndPreserveRoundingMode) {
+    if (!pernix::execution::openmp_available()) GTEST_SKIP() << "AArch64 OpenMP runtime is unavailable";
+    verify_openmp_pipeline_execution<float>();
+    verify_openmp_pipeline_execution<double>();
+}
+
 TEST(Arm64NeonStageTest, ConcurrentCallersUseIndependentCompletePipelines) {
     constexpr unsigned kBits = 19;
     constexpr std::size_t kBlockBytes = 64;

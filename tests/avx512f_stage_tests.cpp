@@ -290,6 +290,30 @@ TEST(Avx512FStageTest, Xcr0AndSyntheticCapabilityChecksRequireFullZmmState) {
     EXPECT_FALSE(stage_runtime_supported(*descriptor, avx512f_only));
 }
 
+TEST(Avx512FStageTest, CpuDetectionUsesTheAvx512dqCpuidBit) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386) || defined(_M_IX86)
+    int maximum_leaf[4]{};
+#if defined(_MSC_VER)
+    __cpuidex(maximum_leaf, 0, 0);
+#else
+    __cpuid_count(0, 0, maximum_leaf[0], maximum_leaf[1], maximum_leaf[2], maximum_leaf[3]);
+#endif
+    if (static_cast<unsigned int>(maximum_leaf[0]) < 7U) GTEST_SKIP() << "structured extended feature leaf unavailable";
+
+    int feature_leaf[4]{};
+#if defined(_MSC_VER)
+    __cpuidex(feature_leaf, 7, 0);
+#else
+    __cpuid_count(7, 0, feature_leaf[0], feature_leaf[1], feature_leaf[2], feature_leaf[3]);
+#endif
+    const auto detected = pernix::internal::detect_cpu_features_uncached();
+    const bool cpuid_avx512dq = (feature_leaf[1] & (1 << 17)) != 0;
+    EXPECT_EQ(detected.avx512dq, detected.avx512f && cpuid_avx512dq);
+#else
+    GTEST_SKIP() << "x86 CPUID is unavailable";
+#endif
+}
+
 TEST(Avx512FStageTest, QuantizationMatchesScalarForAllWidthsAndRoundingModes) {
     if (!pernix::detail::backend_available<pernix::backend::AVX512F>()) GTEST_SKIP() << "AVX-512F stage unavailable";
     verify_quantize_matrix<float>(std::make_index_sequence<32>{});

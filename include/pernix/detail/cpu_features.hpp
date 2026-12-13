@@ -102,7 +102,7 @@ inline CpuFeatures detect_cpu_features_uncached() {
     features.bmi2 = (regs[1] & (1 << 8)) != 0;
     if (avx512_state) {
         features.avx512f    = avx512f_usable((regs[1] & (1 << 16)) != 0, osxsave, avx, xcr0);
-        features.avx512dq   = (regs[1] & (1 << 29)) != 0;
+        features.avx512dq   = (regs[1] & (1 << 17)) != 0;
         features.avx512bw   = (regs[1] & (1 << 30)) != 0;
         features.avx512vl   = (regs[1] & (1 << 31)) != 0;
         features.avx512vbmi = (regs[2] & (1 << 1)) != 0;

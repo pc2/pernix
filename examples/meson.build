@@ -23,6 +23,16 @@ direct_example = executable(
 )
 test('pernix-example-direct-cpp', direct_example, suite: 'examples')
 
+if 'arm64-neon-stages' in compiled_backends
+  neon_stages_example = executable(
+    'pernix_example_neon_stages',
+    files('cpp/neon_stages.cpp'),
+    dependencies: pernix_dep,
+    install: false,
+  )
+  test('pernix-example-neon-stages', neon_stages_example, suite: 'examples')
+endif
+
 if fortran_enabled
   fortran_example = executable(
     'pernix_example_fortran',

@@ -301,6 +301,57 @@ controls the separate floating-point backend, not the AVX-512F instructions requ
 pipeline, enable both options. AVX2+VBMI pipelines also require `-Dx86_avx2=enabled`; AVX2 and BMI2 stages are
 independently controlled by `x86_avx2` and `x86_bmi2`.
 
+### Independent ARM NEON stages
+
+On AArch64 Linux, `-Darm64_neon=enabled` builds the independent `pernix::backend::NEON` stages in a separate compiled
+target. The implementation uses baseline ARMv8-A Advanced SIMD and supports float32 and float64 quantization and
+dequantization, signed int32 and raw uint32 packing, and raw uint32 unpacking. It covers widths 1–32 and block sizes
+64, 128, 256, 512, and 1024 bytes. The generic public API does not include `<arm_neon.h>` and applications do not need
+architecture-specific compiler flags.
+
+Quantization multiplies in the input precision, maps NaN to zero, saturates infinities and finite out-of-range values,
+and follows the active floating-point rounding mode. Width one preserves `[0, 1]`; width 32 keeps the full signed
+int32 range. Unsigned dequantization preserves all raw uint32 values. Packing serializes the low `N` bits of each
+value, least-significant bit first, and clears padding. Unpacking returns raw values without sign extension. All four
+stages accept tails safely and compose through the existing pipeline and OpenMP APIs. The example
+[`examples/cpp/neon_stages.cpp`](examples/cpp/neon_stages.cpp) calls all four stages, uses both signed and unsigned
+dequantization, and runs a complete NEON compressor/decompressor pair.
+
+On an AArch64 machine, build and test with:
+
+```bash
+meson setup build-neon --buildtype=release -Darm64=enabled -Darm64_neon=enabled -Darm64_sve2=disabled \
+  -Dtests=enabled -Dexamples=true -Dopenmp=enabled
+meson compile -C build-neon
+meson test -C build-neon --print-errorlogs
+```
+
+The repository includes a GCC cross file and a QEMU user-mode wrapper for x86-64 development hosts:
+
+```bash
+meson setup build-neon-qemu --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+  -Darm64=enabled -Darm64_neon=enabled -Darm64_sve2=disabled \
+  -Dtests=enabled -Dexamples=true -Dbenchmarks=enabled -Dopenmp=enabled
+meson compile -C build-neon-qemu
+meson test -C build-neon-qemu --print-errorlogs
+```
+
+The cross file forces GoogleTest and Google Benchmark to use their Meson subprojects, so host x86 libraries cannot be
+selected for the AArch64 binaries. `scripts/aarch64-qemu-wrapper.sh` uses the restricted `cortex-a72` profile by
+default and derives the target runtime root from the cross compiler. Set `PERNIX_AARCH64_SYSROOT`,
+`PERNIX_AARCH64_CXX`, `PERNIX_QEMU_AARCH64`, or `PERNIX_QEMU_CPU` to override those defaults. For a secondary Clang
+cross build, use `cross/aarch64-linux-gnu-clang.ini`; it uses the installed GNU target runtime and can be run with the
+same wrapper. Disable the backend with `-Darm64_neon=disabled` to build and test the Scalar-only AArch64 library.
+
+Run the committed tool probes with `scripts/run-aarch64-probes.sh`. It executes real baseline NEON instructions under
+`cortex-a72`, then runs predicated SVE and an SVE2-specific rounded multiply-accumulate operation under QEMU `max` at
+16, 32, 64, 128, and 256-byte vector lengths. These probes are development-tool checks; PERNIX's production NEON
+stages do not use SVE or SVE2. The benchmark registry exposes the typed NEON stages under `cpu/arm64-neon/` and
+mixed or complete staged codecs under `cpu/arm64-neon+scalar/`, `cpu/scalar+arm64-neon/`, and
+`cpu/arm64-neon+arm64-neon/`. For example, filter for a pack correctness preflight with
+`--benchmark_filter='^cpu/arm64-neon/pack/.*bits:12/block:64/size:single/.*'`. QEMU validates functionality and
+instruction execution only; its timings must not be used as native performance results.
+
 ### Independent AVX2 stage example
 
 Enable the compiled stages with `-Dx86_avx2=enabled -Dx86_bmi2=disabled`; consumers link the compiled PERNIX library

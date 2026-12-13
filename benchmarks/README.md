@@ -22,15 +22,15 @@ for AVX2, BMI2, or AVX-512.
 
 Current callable operations are:
 
-| Operation | Implementations on x86 builds | Types | Sign modes | Batch support |
+| Operation | Implementations | Types | Sign modes | Batch support |
 |---|---|---|---|---|
 | Compression | Scalar fused and staged; AVX2/BMI2 fused when safe and available | f32, f64 | Not applicable | Yes |
 | Decompression | Scalar fused and staged; AVX2/BMI2 fused when available | f32, f64 | Signed, unsigned | Yes |
-| Quantization | Scalar and independent AVX2 and AVX-512F stages | f32, f64 | Not applicable | Whole span |
-| Dequantization | Scalar and independent AVX2 and AVX-512F stages | f32, f64 | Signed i32, unsigned u32 | Whole span |
-| Packing | Scalar and independent BMI2, AVX2, and AVX-512VBMI stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
-| Unpacking | Scalar and independent BMI2, AVX2, and AVX-512VBMI stages | Raw u32 | Not applicable | One or multiple blocks |
-| Mixed staged codec | Scalar, AVX2, AVX-512F, AVX-512VBMI, and BMI2 stage combinations | f32, f64 | Signed, unsigned decode | Yes |
+| Quantization | Scalar and independent AVX2, AVX-512F, and ARM NEON stages | f32, f64 | Not applicable | Whole span |
+| Dequantization | Scalar and independent AVX2, AVX-512F, and ARM NEON stages | f32, f64 | Signed i32, unsigned u32 | Whole span |
+| Packing | Scalar and independent BMI2, AVX2, AVX-512VBMI, and ARM NEON stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
+| Unpacking | Scalar and independent BMI2, AVX2, AVX-512VBMI, and ARM NEON stages | Raw u32 | Not applicable | One or multiple blocks |
+| Mixed staged codec | Scalar, AVX2, AVX-512F, AVX-512VBMI, BMI2, and NEON stage combinations | f32, f64 | Signed, unsigned decode | Yes |
 
 The scalar benchmark matrix covers widths 1–32, float32 and float64, signed and unsigned decode, and block sizes 64,
 128, 256, 512, and 1024 bytes. Quantize/dequantize operate on a fixed 64-byte value group, so their names omit block
@@ -41,6 +41,9 @@ The independent AVX-512VBMI packing stage supports signed i32 and raw u32 input 
 and all five block sizes. It is compiled separately with AVX-512F, AVX-512BW, and AVX-512VBMI; it does not require
 AVX-512DQ, AVX-512VL, AVX2, or BMI2. Existing fused AVX2 compression has partial-store boundary cases that can write outside some compressed
 blocks; those configurations are filtered by the same per-width capability masks used by production dispatch.
+The independent ARM NEON stages use baseline AArch64 Advanced SIMD, support all four stages, widths 1–32, all five block
+sizes, float32 and float64 conversion, and signed or full-range unsigned integer data. Cross builds force the Google
+test and benchmark Meson subprojects, keeping target libraries isolated from host x86 dependencies.
 
 Fused compression/decompression keeps the existing benchmark names. Staged cases add `/pipeline:staged` to the name,
 for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:single/sequential/real_time`. Staged
@@ -48,14 +51,18 @@ for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/siz
 block size, sign mode, and workload size when comparing strategies. The `single` workload reports per-block latency; a
 multi-block workload includes contiguous batch processing.
 
-Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, `cpu/x86-avx512f/...`, and
-`cpu/x86-avx512vbmi/...`. AVX2 and AVX-512VBMI packing benchmarks cover signed `i32` and raw `u32`; unpacking returns
+Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, `cpu/x86-avx512f/...`,
+`cpu/x86-avx512vbmi/...`, and `cpu/arm64-neon/...`. AVX2, AVX-512VBMI, and NEON packing benchmarks cover signed `i32` and raw `u32`; unpacking returns
 raw `u32`. Mixed staged codec names include combinations such as
 `cpu/x86-avx2+x86-avx2/...`, `cpu/scalar+x86-avx2/...`, `cpu/x86-avx2+scalar/...`, and
 `cpu/x86-avx512f+x86-bmi2/...`, `cpu/x86-avx512f+x86-avx512vbmi/...`, and
 `cpu/scalar+x86-avx512vbmi/...`. For decompression, the numeric stage follows the unpack stage in the name, such as
 `cpu/x86-avx2+x86-avx512f/...`. These forms share the existing workload sizes, oracle preflight, API/kernel modes, and
 sequential/OpenMP policies.
+
+NEON mixed pipelines use `cpu/arm64-neon+scalar/...`, `cpu/scalar+arm64-neon/...`, and
+`cpu/arm64-neon+arm64-neon/...`. Under QEMU, restrict benchmark preflight to a few widths, a single block size, and
+`single` workloads; emulated timings do not represent native ARM performance.
 
 ### Adding a new implementation
 

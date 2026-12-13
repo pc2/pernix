@@ -50,31 +50,17 @@ inline SignedQuantizedValue quantize_scalar(const FloatT input, const FloatT inv
         return 0;
     }
 
-    // Keep the ordinary path in FloatT so float32 can use lrintf. Its width-32
-    // maximum rounds to 2^31, so handle that boundary before integer conversion.
-    const FloatT upper = static_cast<FloatT>(maximum);
-    const FloatT lower = static_cast<FloatT>(minimum);
-    if constexpr (Bits == 32 && std::is_same_v<FloatT, float>) {
-        if (scaled >= upper) {
-            return static_cast<SignedQuantizedValue>(maximum);
-        }
-        if (scaled <= lower) {
-            return static_cast<SignedQuantizedValue>(minimum);
-        }
-        return static_cast<SignedQuantizedValue>(std::lrint(scaled));
-    } else {
-        const FloatT clamped = std::clamp(scaled, lower, upper);
-        const long rounded   = std::lrint(clamped);
-        if constexpr (std::numeric_limits<FloatT>::digits < Bits - 1U) {
-            if (rounded < minimum) {
-                return static_cast<SignedQuantizedValue>(minimum);
-            }
-            if (rounded > maximum) {
-                return static_cast<SignedQuantizedValue>(maximum);
-            }
-        }
-        return static_cast<SignedQuantizedValue>(rounded);
+    // Compare in double so float32 values near a large width's endpoints are
+    // tested against the exact integer limits. Casting the limits to FloatT
+    // depends on the active rounding mode and can otherwise undersaturate.
+    const double scaled_exact = static_cast<double>(scaled);
+    if (scaled_exact <= static_cast<double>(minimum)) {
+        return static_cast<SignedQuantizedValue>(minimum);
     }
+    if (scaled_exact >= static_cast<double>(maximum)) {
+        return static_cast<SignedQuantizedValue>(maximum);
+    }
+    return static_cast<SignedQuantizedValue>(std::lrint(scaled));
 }
 
 template <typename IntegerT, typename FloatT>

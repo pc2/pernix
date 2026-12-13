@@ -5,6 +5,7 @@ endif
 arm_enabled = host_arch in ['aarch64', 'arm64'] and not arm_parent_option.disabled()
 
 if not arm_enabled
+  backend_definitions += ['-DPERNIX_DISABLE_ARM64_NEON=1', '-DPERNIX_DISABLE_ARM64_SVE2=1']
   foreach option_name : ['arm64_neon', 'arm64_sve2']
     if get_option(option_name).enabled()
       error(option_name + '=enabled requires arm64=enabled on an AArch64 target')
@@ -26,6 +27,36 @@ if neon_option.enabled() or (neon_option.auto() and arm_enabled)
   backend_targets += [neon_target]
   backend_definitions += ['-DPERNIX_BUILD_ARM64_NEON=1']
   compiled_backends += ['arm64-neon']
+
+  neon_stage_flag = '-march=armv8-a+simd'
+  neon_stage_supported = cpp_compiler.has_multi_arguments([neon_stage_flag, '-ffp-contract=off', '-frounding-math'])
+  if not neon_stage_supported
+    if neon_option.enabled()
+      error('arm64_neon=enabled but the C++ compiler lacks baseline NEON or rounding-sensitive floating-point flags')
+    endif
+    message('The legacy NEON codec is enabled, but independent NEON stages are not supported by this compiler')
+  else
+    neon_stage_cpp_args = common_cpp_args + [
+      '-DPERNIX_BUILD_ARM64_NEON_STAGES=1', '-DPERNIX_BUILD_ARM64_NEON_STAGE_OBJECT=1', neon_stage_flag,
+      '-ffp-contract=off', '-frounding-math', '-fno-lto',
+    ]
+    if get_option('default_library') != 'static'
+      neon_stage_cpp_args += ['-DPERNIX_SHARED=1']
+    endif
+    neon_stage_target = static_library(
+      '_pernix_arm64_neon_stages',
+      files('neon/quantization.cpp', 'neon/dequantization.cpp', 'neon/packing.cpp', 'neon/unpacking.cpp'),
+      include_directories: project_include,
+      cpp_args: neon_stage_cpp_args,
+      pic: true,
+      install: false,
+    )
+    backend_targets += [neon_stage_target]
+    backend_definitions += ['-DPERNIX_BUILD_ARM64_NEON_STAGES=1']
+    compiled_backends += ['arm64-neon-stages']
+  endif
+else
+  backend_definitions += ['-DPERNIX_DISABLE_ARM64_NEON=1']
 endif
 
 sve2_option = get_option('arm64_sve2')
@@ -47,4 +78,6 @@ if sve2_enabled
   backend_targets += [sve2_target]
   backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE2=1']
   compiled_backends += ['arm64-sve2']
+else
+  backend_definitions += ['-DPERNIX_DISABLE_ARM64_SVE2=1']
 endif

@@ -6,6 +6,7 @@
 #include <pernix/backend/avx2.hpp>
 #include <pernix/backend/avx512f.hpp>
 #include <pernix/backend/avx512vbmi.hpp>
+#include <pernix/backend/neon.hpp>
 #include <pernix/execution.hpp>
 
 #include <span>

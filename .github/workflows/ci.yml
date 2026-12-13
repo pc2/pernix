@@ -116,6 +116,76 @@ jobs:
       - name: Test
         run: meson test -C build-arm64 --print-errorlogs
 
+  aarch64-qemu-gcc:
+    name: AArch64 GCC cross and QEMU
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install AArch64 toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build g++-aarch64-linux-gnu gfortran-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu qemu-user clang
+
+      - name: Run baseline NEON and SVE tooling probes
+        run: scripts/run-aarch64-probes.sh
+
+      - name: Configure AArch64 release build
+        run: >-
+          meson setup build-aarch64-qemu --cross-file cross/aarch64-linux-gnu.ini --buildtype=release
+          -Dtests=enabled -Dexamples=true -Dbenchmarks=enabled -Dinstall=true -Dopenmp=enabled
+          -Darm64=enabled -Darm64_neon=enabled -Darm64_sve2=disabled
+
+      - name: Build AArch64 targets
+        run: meson compile -C build-aarch64-qemu -j 2
+
+      - name: Run full AArch64 test suite under baseline QEMU
+        run: meson test -C build-aarch64-qemu --print-errorlogs
+
+      - name: Verify NEON benchmark registration and correctness preflight
+        run: >-
+          scripts/aarch64-qemu-wrapper.sh build-aarch64-qemu/benchmarks/pernix-bench
+          --pernix-suite=full --pernix-bits=12 --pernix-blocks=64 --pernix-sizes=single
+          --benchmark_filter='^cpu/arm64-neon(\+arm64-neon)?/(quantize|dequantize|pack|unpack|compress|decompress)/.*'
+          --benchmark_min_time=0.001s --benchmark_repetitions=1
+
+      - name: Verify NEON-disabled Scalar build
+        run: |
+          meson setup build-aarch64-scalar --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+            -Dtests=enabled -Dbenchmarks=disabled -Dexamples=false -Dinstall=false -Dopenmp=disabled \
+            -Darm64=enabled -Darm64_neon=disabled -Darm64_sve2=disabled
+          meson compile -C build-aarch64-scalar -j 2
+          meson test -C build-aarch64-scalar --print-errorlogs
+
+  aarch64-qemu-clang:
+    name: AArch64 Clang cross validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install AArch64 toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build clang g++-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu qemu-user
+
+      - name: Configure Clang AArch64 build
+        run: >-
+          meson setup build-aarch64-clang --cross-file cross/aarch64-linux-gnu-clang.ini --buildtype=release
+          -Dtests=enabled -Dbenchmarks=disabled -Dexamples=false -Dinstall=false -Dopenmp=disabled
+          -Darm64=enabled -Darm64_neon=enabled -Darm64_sve2=disabled
+
+      - name: Build Clang AArch64 targets
+        run: meson compile -C build-aarch64-clang -j 2
+
+      - name: Run representative NEON tests under baseline QEMU
+        run: >-
+          scripts/aarch64-qemu-wrapper.sh build-aarch64-clang/tests/pernix-tests
+          --gtest_filter='Arm64NeonStageTest.RegistryAdvertisesAllIndependentStages:Arm64NeonStageTest.QuantizationMatchesIndependentOracleInEveryRoundingMode:Arm64NeonStageTest.PackingAndUnpackingMatchIndependentBitOracleForAllWidthsAndBlocks'
+
   x86_64-bmi2-stages:
     name: x86-64 BMI2 stages without AVX2
     runs-on: ubuntu-latest

@@ -207,6 +207,7 @@ enum class StageBackend : u8 {
     X86Avx2,
     X86Avx512F,
     X86Avx512VBMI,
+    Arm64Neon,
 };
 
 enum StageOperation : u8 {
@@ -252,6 +253,8 @@ inline constexpr u8 kAvx512FStageOperations = StageQuantization | StageDequantiz
 inline constexpr u8 kAvx512FStageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32;
 inline constexpr u8 kAvx512VBMIStageOperations = StagePacking | StageUnpacking;
 inline constexpr u8 kAvx512VBMIStageValues = StageSignedI32 | StageRawU32 | StagePackedBytes;
+inline constexpr u8 kNeonStageOperations = StageQuantization | StageDequantization | StagePacking | StageUnpacking;
+inline constexpr u8 kNeonStageValues = StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32 | StagePackedBytes;
 
 inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
     {StageBackend::Scalar, "scalar", 0U, true,
@@ -283,6 +286,13 @@ inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
 #else
     {StageBackend::X86Avx512VBMI, "x86-avx512vbmi", CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi, false,
      {1, 32, kSupportedBlockSizeMask, kAvx512VBMIStageOperations, kAvx512VBMIStageValues, true, true}},
+#endif
+#if defined(PERNIX_BUILD_ARM64_NEON_STAGES)
+    {StageBackend::Arm64Neon, "arm64-neon", CpuNeon, true,
+     {1, 32, kSupportedBlockSizeMask, kNeonStageOperations, kNeonStageValues, true, true}},
+#else
+    {StageBackend::Arm64Neon, "arm64-neon", CpuNeon, false,
+     {1, 32, kSupportedBlockSizeMask, kNeonStageOperations, kNeonStageValues, true, true}},
 #endif
 };
 

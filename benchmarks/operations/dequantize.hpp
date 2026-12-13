@@ -28,6 +28,8 @@ void run_dequantize(benchmark::State& state, const BenchmarkCase benchmark_case)
                              ? stage_support::select_dequantize<FloatT, backend::AVX2>(benchmark_case.bit_width)
                          : stage_backend == internal::dispatch_registry::StageBackend::X86Avx512F
                              ? stage_support::select_dequantize<FloatT, backend::AVX512F>(benchmark_case.bit_width)
+                         : stage_backend == internal::dispatch_registry::StageBackend::Arm64Neon
+                             ? stage_support::select_dequantize<FloatT, backend::NEON>(benchmark_case.bit_width)
                              : stage_support::select_dequantize<FloatT>(benchmark_case.bit_width);
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {
         state.SkipWithError("invalid dequantization benchmark workload");

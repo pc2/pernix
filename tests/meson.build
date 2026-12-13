@@ -16,6 +16,10 @@ endif
 
 test_include = include_directories('.', 'include')
 gtest_args = ['-DPERNIX_TEST_BLOCK_SIZE=' + get_option('test_block_size')]
+test_driver_args = gtest_args
+if meson.is_cross_build()
+  test_driver_args += cpp_compiler.get_supported_arguments(['-O0'])
+endif
 
 compiled_tests = executable(
   'pernix-tests',
@@ -33,22 +37,25 @@ compiled_tests = executable(
     'bmi2_stage_tests.cpp',
     'avx2_stage_tests.cpp',
     'avx512f_stage_tests.cpp',
+    'arm64_neon_stage_tests.cpp',
     'avx2_packing_tests.cpp',
     'avx512vbmi_packing_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,
   dependencies: [pernix_dep, gtest_dep, validation_dep],
-  cpp_args: gtest_args,
+  cpp_args: test_driver_args,
   install: false,
 )
-test('pernix-compiled-tests', compiled_tests, protocol: 'gtest', suite: ['unit', 'codec', 'backend', 'matrix', 'cpp-api'], timeout: 180)
+compiled_test_timeout = host_arch in ['aarch64', 'arm64'] ? 900 : 180
+test('pernix-compiled-tests', compiled_tests, protocol: 'gtest', suite: ['unit', 'codec', 'backend', 'matrix', 'cpp-api'],
+  timeout: compiled_test_timeout)
 
 header_only_tests = executable(
   'pernix-header-only-tests',
   files('header_only_tests.cpp', 'codec_matrix_tests.cpp'),
   include_directories: test_include,
   dependencies: [pernix_header_only_dep, gtest_dep],
-  cpp_args: gtest_args,
+  cpp_args: test_driver_args,
   install: false,
 )
 test('pernix-header-only-tests', header_only_tests, protocol: 'gtest', suite: ['unit', 'header-only'],

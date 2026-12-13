@@ -23,13 +23,13 @@
 #endif
 #endif
 
-#if !defined(PERNIX_BUILD_ARM64_NEON)
+#if !defined(PERNIX_BUILD_ARM64_NEON) && !defined(PERNIX_DISABLE_ARM64_NEON)
 #if defined(__aarch64__) || defined(_M_ARM64) || defined(__ARM_NEON) || defined(__ARM_NEON__)
 #define PERNIX_BUILD_ARM64_NEON 1
 #endif
 #endif
 
-#if !defined(PERNIX_BUILD_ARM64_SVE2)
+#if !defined(PERNIX_BUILD_ARM64_SVE2) && !defined(PERNIX_DISABLE_ARM64_SVE2)
 #if defined(__ARM_FEATURE_SVE2) || defined(PERNIX_USE_SIMDE)
 #define PERNIX_BUILD_ARM64_SVE2 1
 #endif

@@ -47,6 +47,11 @@ benchmark_cpp_args = []
 if get_option('profiling')
   benchmark_cpp_args += cpp_compiler.get_supported_arguments(['-fno-omit-frame-pointer'])
 endif
+# Keep the large typed benchmark registry practical to cross-compile. The timed stage
+# kernels remain in the release-optimized PERNIX library; this affects only its driver.
+if meson.is_cross_build()
+  benchmark_cpp_args += cpp_compiler.get_supported_arguments(['-O0'])
+endif
 
 benchmark_exe = executable(
   'pernix-bench',

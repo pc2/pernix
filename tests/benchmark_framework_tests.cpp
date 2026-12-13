@@ -206,7 +206,8 @@ TEST(BenchmarkFramework, SharedRegistryDescribesAvailableOperations) {
     for (const auto& descriptor : backends) {
         EXPECT_FALSE(descriptor.name.empty());
         EXPECT_FALSE(architecture_name(descriptor.backend).empty());
-        EXPECT_TRUE(supports_operation(descriptor, Operation::Compress));
+        const bool legacy_decompression_only = descriptor.backend == pernix::Backend::Arm64Neon;
+        EXPECT_EQ(supports_operation(descriptor, Operation::Compress), !legacy_decompression_only);
         EXPECT_TRUE(supports_operation(descriptor, Operation::Decompress));
         const bool scalar_stages = descriptor.backend == pernix::Backend::Fallback;
         EXPECT_EQ(supports_operation(descriptor, Operation::Quantize), scalar_stages);
@@ -469,7 +470,9 @@ TEST(BenchmarkFramework, StaticPartitionsCoverEachBlockExactlyOnce) {
 TEST(BenchmarkFramework, RegisteredCodecOperationsMatchIndependentOracle) {
     using namespace pernix::validation;
     for (const auto& descriptor : registered_backends()) {
-        if (!runtime_supported(descriptor)) {
+        // The legacy fused Arm64Neon descriptor is intentionally decompression-only;
+        // Dispatcher::create resolves a compressor and cannot represent that partial backend.
+        if (!runtime_supported(descriptor) || !supports_operation(descriptor, Operation::Compress)) {
             continue;
         }
         pernix::Dispatcher dispatcher;

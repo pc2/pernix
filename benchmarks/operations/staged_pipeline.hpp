@@ -75,6 +75,27 @@ const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions
                                                           backend::Scalar, backend::Scalar>(benchmark_case.bit_width,
                                                                                              benchmark_case.block_bytes);
     }
+    if (benchmark_case.stage_backend->backend == StageBackend::Arm64Neon) {
+        const auto packing_backend = benchmark_case.stage_backend_secondary == nullptr
+                                         ? StageBackend::Scalar
+                                         : benchmark_case.stage_backend_secondary->backend;
+        if (packing_backend == StageBackend::Scalar)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::Scalar, backend::Scalar,
+                                                              backend::NEON, backend::NEON>(benchmark_case.bit_width,
+                                                                                              benchmark_case.block_bytes);
+        if (packing_backend == StageBackend::Arm64Neon)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::NEON, backend::NEON,
+                                                              backend::NEON, backend::NEON>(benchmark_case.bit_width,
+                                                                                              benchmark_case.block_bytes);
+        return nullptr;
+    }
+    if (benchmark_case.stage_backend->backend == StageBackend::Scalar &&
+        benchmark_case.stage_backend_secondary != nullptr &&
+        benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Neon) {
+        return pipeline_support::select_staged_pipeline<FloatT, backend::NEON, backend::NEON,
+                                                          backend::Scalar, backend::Scalar>(benchmark_case.bit_width,
+                                                                                            benchmark_case.block_bytes);
+    }
     return nullptr;
 }
 

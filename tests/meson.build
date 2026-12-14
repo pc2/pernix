@@ -38,6 +38,7 @@ compiled_tests = executable(
     'avx2_stage_tests.cpp',
     'avx512f_stage_tests.cpp',
     'arm64_neon_stage_tests.cpp',
+    'arm64_sve_stage_tests.cpp',
     'avx2_packing_tests.cpp',
     'avx512vbmi_packing_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),

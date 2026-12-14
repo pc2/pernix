@@ -344,13 +344,95 @@ cross build, use `cross/aarch64-linux-gnu-clang.ini`; it uses the installed GNU 
 same wrapper. Disable the backend with `-Darm64_neon=disabled` to build and test the Scalar-only AArch64 library.
 
 Run the committed tool probes with `scripts/run-aarch64-probes.sh`. It executes real baseline NEON instructions under
-`cortex-a72`, then runs predicated SVE and an SVE2-specific rounded multiply-accumulate operation under QEMU `max` at
-16, 32, 64, 128, and 256-byte vector lengths. These probes are development-tool checks; PERNIX's production NEON
+`cortex-a72`, then runs predicated baseline SVE under an SVE-only `a64fx` profile and at all 16 architectural vector
+lengths from 16 through 256 bytes under QEMU `max`. It also runs an SVE2-specific rounded multiply-accumulate probe
+at representative lengths. These probes are development-tool checks; PERNIX's production NEON
 stages do not use SVE or SVE2. The benchmark registry exposes the typed NEON stages under `cpu/arm64-neon/` and
 mixed or complete staged codecs under `cpu/arm64-neon+scalar/`, `cpu/scalar+arm64-neon/`, and
 `cpu/arm64-neon+arm64-neon/`. For example, filter for a pack correctness preflight with
 `--benchmark_filter='^cpu/arm64-neon/pack/.*bits:12/block:64/size:single/.*'`. QEMU validates functionality and
 instruction execution only; its timings must not be used as native performance results.
+
+### Independent baseline ARM SVE stages
+
+On AArch64 Linux, `-Darm64_sve=enabled` builds the independent `pernix::backend::SVE` quantize, dequantize, pack, and
+unpack stages in their own compiled target. They require baseline SVE and do not require SVE2. Compiler auto-vectorization
+is disabled for this target because a compiler-generated scalable mask in scalar packing-plan setup mishandled
+non-power-of-two lane counts; explicit SVE intrinsics remain enabled. The stages support
+float32 and float64, widths 1–32, all five block sizes, signed int32 packing, raw uint32 packing, and raw uint32
+unpacking. Checked calls reject unavailable CPUs before entering the SVE target, and applications do not need SVE
+compiler flags. SVE types and `<arm_sve.h>` stay out of public headers.
+
+The scalable kernels use runtime lane counts and predicates for tails. Quantization follows the active floating-point
+rounding mode and preserves NaN, infinity, saturation, and width-one semantics. Dequantization supports signed and
+full-range unsigned values. Packing forms each 32-bit output word from gathered input fields, then writes exactly the
+requested block bytes; unpacking gathers from bounded block-local scratch storage. Both preserve the little-endian
+bitstream and zero padding, independent of vector length. Batch calls retain per-block boundaries, while the production
+sequential and OpenMP policies can compose the four stages independently.
+
+Linux assigns SVE vector length per thread. PERNIX reads the executing thread's active lane count inside each kernel and
+does not change or cache a process-wide vector length. This lets OpenMP workers operate correctly even when their
+configured vector lengths differ. See the [Arm ACLE](https://arm-software.github.io/acle/main/acle.html) for the SVE
+programming model and [Linux SVE prctl documentation](https://www.kernel.org/pub/linux/docs/man-pages/book/man-pages-6.9.1.pdf#page=1241)
+for per-thread vector-length controls.
+
+The stage example calls each independent operation, exercises signed and raw integer representations, demonstrates both
+floating-point precisions, and runs complete SVE and Scalar/SVE pipelines:
+[`examples/cpp/sve_stages.cpp`](examples/cpp/sve_stages.cpp).
+
+```cpp
+using SVE = pernix::backend::SVE;
+using Quantizer = pernix::Quantizer<SVE, 12, float>;
+using Packer = pernix::Packer<SVE, 12, 64, pernix::detail::SignedQuantizedValue>;
+using Unpacker = pernix::Unpacker<SVE, 12, 64>;
+using Dequantizer = pernix::Dequantizer<SVE, 12, float>;
+
+Quantizer::quantize(input, inverse_scale, signed_codes);
+Packer::pack(signed_codes, compressed);
+Unpacker::unpack(compressed, raw_codes);
+for (std::size_t i = 0; i < raw_codes.size(); ++i)
+    signed_codes[i] = pernix::detail::sign_extend<12>(raw_codes[i]);
+Dequantizer::dequantize<pernix::detail::SignedQuantizedValue>(signed_codes, scale, restored);
+
+using Compressor = pernix::StagedCompressor<
+    SVE, SVE, pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy, 12, 64, float>;
+using Decompressor = pernix::StagedDecompressor<
+    SVE, SVE, pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy, 12, 64, float>;
+Compressor::compress(input, inverse_scale, compressed);
+Decompressor::decompress(compressed, scale, restored, true);
+```
+
+For GCC or Clang cross compilation, use the repository's AArch64 cross files. These commands configure a complete
+SVE+NEON build or an SVE-only stage build:
+
+```bash
+meson setup build-sve-qemu --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+  -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=disabled \
+  -Dtests=enabled -Dexamples=true -Dbenchmarks=enabled -Dopenmp=enabled
+meson compile -C build-sve-qemu
+
+meson setup build-sve-only --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+  -Darm64=enabled -Darm64_neon=disabled -Darm64_sve=enabled -Darm64_sve2=disabled \
+  -Dtests=enabled -Dexamples=true -Dbenchmarks=disabled -Dopenmp=disabled
+meson compile -C build-sve-only
+```
+
+Run the SVE example under the restricted SVE-only `a64fx` profile, then execute the independent width/block oracle
+matrix at every requested architectural vector length using the same compiled test binary:
+
+```bash
+PERNIX_QEMU_CPU=a64fx scripts/aarch64-qemu-wrapper.sh build-sve-qemu/examples/pernix_example_sve_stages
+scripts/run-aarch64-probes.sh
+scripts/run-aarch64-sve-vl-matrix.sh build-sve-qemu
+```
+
+The matrix records the actual `svcnt*` length and binary hash, checks all 16 lengths from 128 to 2048 bits (including
+non-power-of-two lane counts), and verifies serialized-byte equality and decoding across runs. The benchmark registry
+exposes SVE stages under `cpu/arm64-sve/` and staged pipelines under `cpu/arm64-sve+scalar/`,
+`cpu/scalar+arm64-sve/`, `cpu/arm64-sve+arm64-sve/`, `cpu/arm64-sve+arm64-neon/`, and
+`cpu/arm64-neon+arm64-sve/`. Its JSON context reports the observed main-thread and OpenMP-worker vector lengths when
+SVE is available. QEMU results establish functionality only; native SVE performance must be measured on physical
+SVE hardware.
 
 ### Independent AVX2 stage example
 

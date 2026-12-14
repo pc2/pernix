@@ -478,6 +478,60 @@ TEST(BenchmarkFramework, NeonMixedPipelineNamesPreserveStageOrder) {
     EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-neon+scalar/decompress/"), std::string::npos);
 }
 
+TEST(BenchmarkFramework, SveAndMixedArmPipelineNamesPreserveStageOrder) {
+    using namespace pernix::benchmarks;
+    using StageBackend = pernix::internal::dispatch_registry::StageBackend;
+    const auto* scalar = pernix::validation::find_backend(pernix::Backend::Fallback);
+    const auto* scalar_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Scalar);
+    const auto* neon_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Neon);
+    const auto* sve_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Sve);
+    ASSERT_NE(scalar, nullptr);
+    ASSERT_NE(scalar_stages, nullptr);
+    ASSERT_NE(neon_stages, nullptr);
+    ASSERT_NE(sve_stages, nullptr);
+
+    BenchmarkCase benchmark_case{
+        scalar,
+        pernix::validation::Operation::Compress,
+        pernix::validation::ValueType::Float32,
+        pernix::validation::SignMode::NotApplicable,
+        pernix::validation::ExecutionPolicy::Sequential,
+        MeasurementMode::Kernel,
+        pernix::validation::Distribution::Uniform,
+        12,
+        64,
+        {4096, false},
+        7,
+        1
+    };
+    benchmark_case.pipeline_strategy = PipelineStrategy::Staged;
+
+    benchmark_case.stage_backend = sve_stages;
+    benchmark_case.stage_backend_secondary = scalar_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-sve+scalar/compress/"), std::string::npos);
+
+    benchmark_case.stage_backend = scalar_stages;
+    benchmark_case.stage_backend_secondary = sve_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/scalar+arm64-sve/compress/"), std::string::npos);
+
+    benchmark_case.stage_backend = sve_stages;
+    benchmark_case.stage_backend_secondary = sve_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-sve+arm64-sve/compress/"), std::string::npos);
+
+    benchmark_case.stage_backend_secondary = neon_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-sve+arm64-neon/compress/"), std::string::npos);
+
+    benchmark_case.stage_backend = neon_stages;
+    benchmark_case.stage_backend_secondary = sve_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-neon+arm64-sve/compress/"), std::string::npos);
+
+    benchmark_case.operation = pernix::validation::Operation::Decompress;
+    benchmark_case.sign_mode = pernix::validation::SignMode::Signed;
+    benchmark_case.stage_backend = sve_stages;
+    benchmark_case.stage_backend_secondary = scalar_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/scalar+arm64-sve/decompress/"), std::string::npos);
+}
+
 TEST(BenchmarkFramework, CustomBenchmarkOptionsRejectInvalidValues) {
     using namespace pernix::benchmarks;
     auto verify_error = [](const char* argument) {

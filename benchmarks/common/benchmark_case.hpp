@@ -59,7 +59,8 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
             const auto secondary_backend = benchmark_case.stage_backend_secondary == nullptr
                                                ? StageBackend::Scalar
                                                : benchmark_case.stage_backend_secondary->backend;
-            if (primary_backend == StageBackend::Arm64Neon || secondary_backend == StageBackend::Arm64Neon) {
+            if (primary_backend == StageBackend::Arm64Neon || secondary_backend == StageBackend::Arm64Neon ||
+                primary_backend == StageBackend::Arm64Sve || secondary_backend == StageBackend::Arm64Sve) {
                 const std::string primary_name(benchmark_case.stage_backend->name);
                 const std::string secondary_name = benchmark_case.stage_backend_secondary == nullptr
                                                        ? "scalar"

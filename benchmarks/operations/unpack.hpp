@@ -31,6 +31,8 @@ inline void run_unpack(benchmark::State& state, const BenchmarkCase benchmark_ca
             stages = stage_support::select_unpack<backend::AVX512VBMI>(benchmark_case.bit_width, benchmark_case.block_bytes);
         } else if (benchmark_case.stage_backend->backend == StageBackend::Arm64Neon) {
             stages = stage_support::select_unpack<backend::NEON>(benchmark_case.bit_width, benchmark_case.block_bytes);
+        } else if (benchmark_case.stage_backend->backend == StageBackend::Arm64Sve) {
+            stages = stage_support::select_unpack<backend::SVE>(benchmark_case.bit_width, benchmark_case.block_bytes);
         }
     }
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {

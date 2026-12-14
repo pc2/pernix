@@ -29,6 +29,8 @@ void run_quantize(benchmark::State& state, const BenchmarkCase benchmark_case) {
                              ? stage_support::select_quantize<FloatT, backend::AVX512F>(benchmark_case.bit_width)
                          : stage_backend == internal::dispatch_registry::StageBackend::Arm64Neon
                              ? stage_support::select_quantize<FloatT, backend::NEON>(benchmark_case.bit_width)
+                         : stage_backend == internal::dispatch_registry::StageBackend::Arm64Sve
+                             ? stage_support::select_quantize<FloatT, backend::SVE>(benchmark_case.bit_width)
                              : stage_support::select_quantize<FloatT>(benchmark_case.bit_width);
     if (!workload || benchmark_case.backend == nullptr || stages == nullptr) {
         state.SkipWithError("invalid quantization benchmark workload");

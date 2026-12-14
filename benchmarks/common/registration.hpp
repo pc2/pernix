@@ -92,6 +92,31 @@ template <typename FloatT>
 bool selector_available(const BenchmarkCase& benchmark_case) {
     if (benchmark_case.stage_backend != nullptr) {
         using StageBackend = pernix::internal::dispatch_registry::StageBackend;
+        if (benchmark_case.stage_backend->backend == StageBackend::Arm64Sve) {
+            if (benchmark_case.operation == validation::Operation::Quantize) {
+                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                    return stage_support::select_quantize<FloatT, pernix::backend::SVE>(benchmark_case.bit_width) != nullptr;
+            }
+            if (benchmark_case.operation == validation::Operation::Dequantize) {
+                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                    return stage_support::select_dequantize<FloatT, pernix::backend::SVE>(benchmark_case.bit_width) != nullptr;
+            }
+            if (benchmark_case.operation == validation::Operation::Pack) {
+                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
+                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
+                    return stage_support::select_pack<pernix::backend::SVE, FloatT>(benchmark_case.bit_width,
+                                                                                    benchmark_case.block_bytes) != nullptr;
+            }
+            if (benchmark_case.operation == validation::Operation::Unpack)
+                return stage_support::select_unpack<pernix::backend::SVE>(benchmark_case.bit_width,
+                                                                          benchmark_case.block_bytes) != nullptr;
+            if (benchmark_case.operation == validation::Operation::Compress ||
+                benchmark_case.operation == validation::Operation::Decompress) {
+                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
+            }
+            return false;
+        }
         if (benchmark_case.stage_backend->backend == StageBackend::Arm64Neon) {
             if (benchmark_case.operation == validation::Operation::Quantize) {
                 if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
@@ -120,6 +145,14 @@ bool selector_available(const BenchmarkCase& benchmark_case) {
         if (benchmark_case.stage_backend->backend == StageBackend::Scalar &&
             benchmark_case.stage_backend_secondary != nullptr &&
             benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Neon &&
+            (benchmark_case.operation == validation::Operation::Compress ||
+             benchmark_case.operation == validation::Operation::Decompress)) {
+            if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
+                return select_staged_functions<FloatT>(benchmark_case) != nullptr;
+        }
+        if (benchmark_case.stage_backend->backend == StageBackend::Scalar &&
+            benchmark_case.stage_backend_secondary != nullptr &&
+            benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Sve &&
             (benchmark_case.operation == validation::Operation::Compress ||
              benchmark_case.operation == validation::Operation::Decompress)) {
             if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
@@ -547,11 +580,39 @@ void register_neon_pipeline_configs(
     using namespace pernix::internal::dispatch_registry;
     const auto* scalar_stages = find_stage_backend(StageBackend::Scalar);
     if (scalar_stages == nullptr) return;
-    const std::array combinations{
+    std::vector<std::pair<const StageBackendDescriptor*, const StageBackendDescriptor*>> combinations{
         std::pair{&neon_backend, &neon_backend},
         std::pair{&neon_backend, scalar_stages},
         std::pair{scalar_stages, &neon_backend},
     };
+    for (const auto& [numeric_backend, integer_backend] : combinations) {
+        register_mixed_pipeline_config<FloatT>(report, options, scalar_backend, *numeric_backend, *integer_backend,
+                                               validation::Operation::Compress, validation::SignMode::NotApplicable,
+                                               bit_width, block_bytes);
+        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+            register_mixed_pipeline_config<FloatT>(report, options, scalar_backend, *numeric_backend, *integer_backend,
+                                                   validation::Operation::Decompress, sign_mode, bit_width, block_bytes);
+    }
+}
+
+template <typename FloatT>
+void register_sve_pipeline_configs(
+    RegistryReport& report, const Options& options, const validation::BackendDescriptor& scalar_backend,
+    const pernix::internal::dispatch_registry::StageBackendDescriptor& sve_backend,
+    const u8 bit_width, const u32 block_bytes) {
+    using namespace pernix::internal::dispatch_registry;
+    const auto* scalar_stages = find_stage_backend(StageBackend::Scalar);
+    const auto* neon_stages = find_stage_backend(StageBackend::Arm64Neon);
+    if (scalar_stages == nullptr) return;
+    std::vector<std::pair<const StageBackendDescriptor*, const StageBackendDescriptor*>> combinations{
+        std::pair{&sve_backend, &sve_backend},
+        std::pair{&sve_backend, scalar_stages},
+        std::pair{scalar_stages, &sve_backend},
+    };
+    if (neon_stages != nullptr && neon_stages->compiled) {
+        combinations.emplace_back(&sve_backend, neon_stages);
+        combinations.emplace_back(neon_stages, &sve_backend);
+    }
     for (const auto& [numeric_backend, integer_backend] : combinations) {
         register_mixed_pipeline_config<FloatT>(report, options, scalar_backend, *numeric_backend, *integer_backend,
                                                validation::Operation::Compress, validation::SignMode::NotApplicable,
@@ -631,6 +692,60 @@ inline void register_stage_benchmarks(RegistryReport& report, const Options& opt
                             register_neon_pipeline_configs<float>(report, options, *scalar_backend, descriptor, bits, block_bytes);
                         else
                             register_neon_pipeline_configs<double>(report, options, *scalar_backend, descriptor, bits, block_bytes);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (descriptor.backend == StageBackend::Arm64Sve) {
+            for (const auto bits : options.bit_widths) {
+                for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                    const auto value_type = float_types[type_index];
+                    if (value_type == validation::ValueType::Float32) {
+                        register_stage_operation_config<float>(report, options, *scalar_backend, descriptor,
+                            validation::Operation::Quantize, value_type, validation::SignMode::NotApplicable,
+                            StageQuantization, static_cast<u8>(StageFloat32 | StageSignedI32), bits, 64);
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                            register_stage_operation_config<float>(report, options, *scalar_backend, descriptor,
+                                validation::Operation::Dequantize, value_type, sign_mode, StageDequantization,
+                                static_cast<u8>(StageFloat32 | (sign_mode == validation::SignMode::Signed ? StageSignedI32 : StageRawU32)),
+                                bits, 64);
+                    } else {
+                        register_stage_operation_config<double>(report, options, *scalar_backend, descriptor,
+                            validation::Operation::Quantize, value_type, validation::SignMode::NotApplicable,
+                            StageQuantization, static_cast<u8>(StageFloat64 | StageSignedI32), bits, 64);
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                            register_stage_operation_config<double>(report, options, *scalar_backend, descriptor,
+                                validation::Operation::Dequantize, value_type, sign_mode, StageDequantization,
+                                static_cast<u8>(StageFloat64 | (sign_mode == validation::SignMode::Signed ? StageSignedI32 : StageRawU32)),
+                                bits, 64);
+                    }
+                }
+
+                for (const auto block_bytes : options.block_sizes) {
+                    for (const auto [value_type, value_representation] : {
+                             std::pair{validation::ValueType::Signed32, static_cast<u8>(StageSignedI32 | StagePackedBytes)},
+                             std::pair{validation::ValueType::Raw32, static_cast<u8>(StageRawU32 | StagePackedBytes)}}) {
+                        if (value_type == validation::ValueType::Signed32)
+                            register_stage_operation_config<pernix::detail::SignedQuantizedValue>(
+                                report, options, *scalar_backend, descriptor, validation::Operation::Pack, value_type,
+                                validation::SignMode::NotApplicable, StagePacking, value_representation, bits, block_bytes);
+                        else
+                            register_stage_operation_config<pernix::detail::RawPackedValue>(
+                                report, options, *scalar_backend, descriptor, validation::Operation::Pack, value_type,
+                                validation::SignMode::NotApplicable, StagePacking, value_representation, bits, block_bytes);
+                    }
+                    register_stage_operation_config<pernix::detail::RawPackedValue>(
+                        report, options, *scalar_backend, descriptor, validation::Operation::Unpack,
+                        validation::ValueType::Raw32, validation::SignMode::NotApplicable, StageUnpacking,
+                        static_cast<u8>(StageRawU32 | StagePackedBytes), bits, block_bytes);
+
+                    for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                        if (float_types[type_index] == validation::ValueType::Float32)
+                            register_sve_pipeline_configs<float>(report, options, *scalar_backend, descriptor, bits, block_bytes);
+                        else
+                            register_sve_pipeline_configs<double>(report, options, *scalar_backend, descriptor, bits, block_bytes);
                     }
                 }
             }

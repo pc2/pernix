@@ -14,6 +14,7 @@ option('x86_avx512_vbmi', type: 'feature', value: 'disabled', description: 'Enab
 
 option('arm64', type: 'feature', value: 'auto', description: 'Enable ARM64 architecture-specific backends')
 option('arm64_neon', type: 'feature', value: 'auto', description: 'Enable the ARM64 NEON backend')
+option('arm64_sve', type: 'feature', value: 'auto', description: 'Enable independent baseline ARM64 SVE stages')
 option('arm64_sve2', type: 'feature', value: 'disabled', description: 'Enable the ARM64 SVE2 backend')
 
 option('stdpar', type: 'feature', value: 'disabled', description: 'Enable the existing standard execution-policy fallback')

@@ -5,8 +5,8 @@ endif
 arm_enabled = host_arch in ['aarch64', 'arm64'] and not arm_parent_option.disabled()
 
 if not arm_enabled
-  backend_definitions += ['-DPERNIX_DISABLE_ARM64_NEON=1', '-DPERNIX_DISABLE_ARM64_SVE2=1']
-  foreach option_name : ['arm64_neon', 'arm64_sve2']
+  backend_definitions += ['-DPERNIX_DISABLE_ARM64_NEON=1', '-DPERNIX_DISABLE_ARM64_SVE=1', '-DPERNIX_DISABLE_ARM64_SVE2=1']
+  foreach option_name : ['arm64_neon', 'arm64_sve', 'arm64_sve2']
     if get_option(option_name).enabled()
       error(option_name + '=enabled requires arm64=enabled on an AArch64 target')
     endif
@@ -57,6 +57,42 @@ if neon_option.enabled() or (neon_option.auto() and arm_enabled)
   endif
 else
   backend_definitions += ['-DPERNIX_DISABLE_ARM64_NEON=1']
+endif
+
+sve_option = get_option('arm64_sve')
+sve_autovectorization_flags = []
+if cpp_compiler.get_id() == 'clang'
+  sve_autovectorization_flags = ['-fno-vectorize', '-fno-slp-vectorize']
+elif cpp_compiler.get_id() == 'gcc'
+  sve_autovectorization_flags = ['-fno-tree-vectorize']
+endif
+sve_flags = ['-march=armv8-a+sve', '-msve-vector-bits=scalable', '-ffp-contract=off', '-frounding-math'] + sve_autovectorization_flags
+sve_supported = cpp_compiler.has_multi_arguments(sve_flags)
+if sve_option.enabled() and not sve_supported
+  error('arm64_sve=enabled but the C++ compiler lacks baseline SVE or rounding-sensitive floating-point flags')
+endif
+sve_enabled = not sve_option.disabled() and sve_supported
+if sve_enabled
+  sve_stage_cpp_args = common_cpp_args + [
+    '-DPERNIX_BUILD_ARM64_SVE_STAGES=1', '-DPERNIX_BUILD_ARM64_SVE_STAGE_OBJECT=1',
+    '-march=armv8-a+sve', '-msve-vector-bits=scalable', '-ffp-contract=off', '-frounding-math', '-fno-lto',
+  ] + sve_autovectorization_flags
+  if get_option('default_library') != 'static'
+    sve_stage_cpp_args += ['-DPERNIX_SHARED=1']
+  endif
+  sve_stage_target = static_library(
+    '_pernix_arm64_sve_stages',
+    files('sve/quantization.cpp', 'sve/dequantization.cpp', 'sve/packing.cpp', 'sve/unpacking.cpp'),
+    include_directories: project_include,
+    cpp_args: sve_stage_cpp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [sve_stage_target]
+  backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE_STAGES=1']
+  compiled_backends += ['arm64-sve-stages']
+else
+  backend_definitions += ['-DPERNIX_DISABLE_ARM64_SVE=1']
 endif
 
 sve2_option = get_option('arm64_sve2')

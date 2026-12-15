@@ -1,89 +1,21 @@
 #include <pernix/backend/bmi2.hpp>
 #include <pernix/detail/scalar_codec.hpp>
+#include "bit_stream.hpp"
+#include "register_primitives.hpp"
 
 #include <immintrin.h>
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <span>
 
 namespace pernix::internal::bmi2_stage {
 namespace {
-constexpr u64 low_mask(const unsigned count) noexcept {
-    return count == 0 ? 0 : (count >= 64 ? std::numeric_limits<u64>::max() : (u64{1} << count) - 1U);
-}
-
-class StreamWriter {
-public:
-    explicit StreamWriter(const std::span<u8> output) noexcept : output_(output) {}
-
-    void push(const u64 value, unsigned count) noexcept {
-        const unsigned combined_bits = held_bits_ + count;
-        word_ |= value << held_bits_;
-        if (combined_bits >= 64U) {
-            pernix::detail::scalar::store_little_endian_word(word_, output_, written_);
-            written_ += sizeof(u64);
-            held_bits_ = combined_bits - 64U;
-            word_ = held_bits_ == 0 ? 0 : value >> (count - held_bits_);
-        } else {
-            held_bits_ = combined_bits;
-        }
-    }
-
-    void finish() noexcept {
-        const usize tail_bytes = (held_bits_ + 7U) / 8U;
-        for (usize index = 0; index < tail_bytes; ++index) {
-            output_[written_ + index] = static_cast<u8>(word_ >> (index * 8U));
-        }
-        written_ += tail_bytes;
-        std::fill(output_.begin() + static_cast<std::ptrdiff_t>(written_), output_.end(), u8{0});
-    }
-
-private:
-    std::span<u8> output_;
-    usize written_ = 0;
-    u64 word_ = 0;
-    unsigned held_bits_ = 0;
-};
-
-class StreamReader {
-public:
-    explicit StreamReader(const std::span<const u8> input) noexcept : input_(input) {}
-
-    u64 read(const unsigned count) noexcept {
-        const usize byte_offset = bit_offset_ / 8U;
-        const unsigned bit_shift = static_cast<unsigned>(bit_offset_ % 8U);
-        u64 value = pernix::detail::scalar::load_little_endian_word(input_, byte_offset) >> bit_shift;
-        if (bit_shift != 0U && count > 64U - bit_shift && byte_offset + sizeof(u64) < input_.size()) {
-            value |= static_cast<u64>(input_[byte_offset + sizeof(u64)]) << (64U - bit_shift);
-        }
-        if (count < 64U) value &= low_mask(count);
-        bit_offset_ += count;
-        return value;
-    }
-
-private:
-    std::span<const u8> input_;
-    usize bit_offset_ = 0;
-};
-
 template <unsigned Bits>
 inline constexpr unsigned kLaneWidth = Bits <= 8U ? 8U : (Bits <= 16U ? 16U : 32U);
 
 template <unsigned Bits>
 inline constexpr unsigned kGroupLanes = 64U / kLaneWidth<Bits>;
-
-template <unsigned Bits>
-constexpr u64 lane_mask(const unsigned lanes) noexcept {
-    constexpr unsigned width = kLaneWidth<Bits>;
-    constexpr u64 value_mask = low_mask(Bits);
-    u64 mask = 0;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-        mask |= value_mask << (lane * width);
-    }
-    return mask;
-}
 
 template <unsigned Bits, typename IntegerT>
 void pack_block(const u32 block_bytes, const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
@@ -120,7 +52,6 @@ void pack_block(const u32 block_bytes, const std::span<const IntegerT> input, co
         constexpr unsigned max_lanes = kGroupLanes<Bits>;
         constexpr unsigned container_width = kLaneWidth<Bits>;
         constexpr u64 value_mask = low_mask(Bits);
-        constexpr u64 positions = lane_mask<Bits>(max_lanes);
         StreamWriter writer(output);
         const usize full_groups = values / max_lanes;
         for (usize group = 0; group < full_groups; ++group) {
@@ -130,7 +61,7 @@ void pack_block(const u32 block_bytes, const std::span<const IntegerT> input, co
                 const u64 value = static_cast<u32>(input[first + lane]) & value_mask;
                 spread |= value << (lane * container_width);
             }
-            writer.push(_pext_u64(spread, positions), max_lanes * Bits);
+            writer.push(pack_group_bits<Bits>(spread, max_lanes), max_lanes * Bits);
         }
         const unsigned tail_lanes = static_cast<unsigned>(values % max_lanes);
         if (tail_lanes != 0U) {
@@ -140,7 +71,7 @@ void pack_block(const u32 block_bytes, const std::span<const IntegerT> input, co
                 const u64 value = static_cast<u32>(input[first + lane]) & value_mask;
                 spread |= value << (lane * container_width);
             }
-            writer.push(_pext_u64(spread, lane_mask<Bits>(tail_lanes)), tail_lanes * Bits);
+            writer.push(pack_group_bits<Bits>(spread, tail_lanes), tail_lanes * Bits);
         }
         writer.finish();
     }
@@ -178,12 +109,11 @@ void unpack_block(const u32 block_bytes, const std::span<const u8> input,
         constexpr unsigned max_lanes = kGroupLanes<Bits>;
         constexpr unsigned container_width = kLaneWidth<Bits>;
         constexpr u64 value_mask = low_mask(Bits);
-        constexpr u64 positions = lane_mask<Bits>(max_lanes);
         StreamReader reader(input.first(block_bytes));
         const usize full_groups = values / max_lanes;
         for (usize group = 0; group < full_groups; ++group) {
             const u64 packed = reader.read(max_lanes * Bits);
-            const u64 spread = _pdep_u64(packed, positions);
+            const u64 spread = unpack_group_bits<Bits>(packed, max_lanes);
             const usize first = group * max_lanes;
             for (unsigned lane = 0; lane < max_lanes; ++lane) {
                 output[first + lane] = static_cast<detail::RawPackedValue>((spread >> (lane * container_width)) & value_mask);
@@ -192,7 +122,7 @@ void unpack_block(const u32 block_bytes, const std::span<const u8> input,
         const unsigned tail_lanes = static_cast<unsigned>(values % max_lanes);
         if (tail_lanes != 0U) {
             const u64 packed = reader.read(tail_lanes * Bits);
-            const u64 spread = _pdep_u64(packed, lane_mask<Bits>(tail_lanes));
+            const u64 spread = unpack_group_bits<Bits>(packed, tail_lanes);
             const usize first = full_groups * max_lanes;
             for (unsigned lane = 0; lane < tail_lanes; ++lane) {
                 output[first + lane] = static_cast<detail::RawPackedValue>((spread >> (lane * container_width)) & value_mask);

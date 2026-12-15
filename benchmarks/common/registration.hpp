@@ -22,6 +22,7 @@
 #include "../operations/decompress.hpp"
 #include "../operations/pack.hpp"
 #include "../operations/staged_pipeline.hpp"
+#include "../operations/register_fused_pipeline.hpp"
 #include "../operations/quantize.hpp"
 #include "../operations/unpack.hpp"
 #include "benchmark_case.hpp"
@@ -90,6 +91,30 @@ inline bool operation_has_adapter(const validation::BackendDescriptor& descripto
 
 template <typename FloatT>
 bool selector_available(const BenchmarkCase& benchmark_case) {
+    if (benchmark_case.fusion_backend != nullptr) {
+        using namespace pernix::internal::dispatch_registry;
+        const auto& descriptor = *benchmark_case.fusion_backend;
+        if (!descriptor.compiled || !fusion_backend_available(descriptor.backend) || !descriptor.batch ||
+            benchmark_case.bit_width < descriptor.min_bit_width || benchmark_case.bit_width > descriptor.max_bit_width ||
+            (descriptor.block_size_mask & block_size_bit(benchmark_case.block_bytes)) == 0) return false;
+        if (benchmark_case.operation == validation::Operation::Compress) {
+            if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) return false;
+            if ((descriptor.operations_and_types & CapabilityCompression) == 0) return false;
+            if constexpr (std::is_same_v<FloatT, float>) return descriptor.compress_f32 != nullptr;
+            else return descriptor.compress_f64 != nullptr;
+        }
+        if (benchmark_case.operation == validation::Operation::Decompress) {
+            if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) return false;
+            if ((descriptor.operations_and_types & CapabilityDecompression) == 0) return false;
+            if (benchmark_case.sign_mode == validation::SignMode::Signed &&
+                (descriptor.operations_and_types & CapabilitySignedValues) == 0) return false;
+            if (benchmark_case.sign_mode == validation::SignMode::Unsigned &&
+                (descriptor.operations_and_types & CapabilityUnsignedValues) == 0) return false;
+            if constexpr (std::is_same_v<FloatT, float>) return descriptor.decompress_f32 != nullptr;
+            else return descriptor.decompress_f64 != nullptr;
+        }
+        return false;
+    }
     if (benchmark_case.stage_backend != nullptr) {
         using StageBackend = pernix::internal::dispatch_registry::StageBackend;
         if (benchmark_case.stage_backend->backend == StageBackend::Arm64Sve) {
@@ -335,14 +360,18 @@ void register_case(RegistryReport& report, const BenchmarkCase& benchmark_case) 
         if constexpr (std::is_same_v<ValueT, float> || std::is_same_v<ValueT, double>) {
             switch (benchmark_case.operation) {
                 case validation::Operation::Compress:
-                    if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
+                    if (benchmark_case.pipeline_strategy == PipelineStrategy::RegisterFused) {
+                        run_register_fused_compress<ValueT>(state, benchmark_case);
+                    } else if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
                         run_staged_compress<ValueT>(state, benchmark_case);
                     } else {
                         run_compress<ValueT>(state, benchmark_case);
                     }
                     break;
                 case validation::Operation::Decompress:
-                    if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
+                    if (benchmark_case.pipeline_strategy == PipelineStrategy::RegisterFused) {
+                        run_register_fused_decompress<ValueT>(state, benchmark_case);
+                    } else if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
                         run_staged_decompress<ValueT>(state, benchmark_case);
                     } else {
                         run_decompress<ValueT>(state, benchmark_case);
@@ -374,6 +403,61 @@ void register_case(RegistryReport& report, const BenchmarkCase& benchmark_case) 
     });
     registered->UseRealTime()->Unit(benchmark::kNanosecond);
     ++report.registered;
+}
+
+template <typename FloatT>
+void register_fusion_pipeline_config(
+    RegistryReport& report, const Options& options, const validation::BackendDescriptor& scalar_backend,
+    const pernix::internal::dispatch_registry::FusionBackendDescriptor& fusion_backend,
+    const validation::Operation operation, const validation::SignMode sign_mode,
+    const std::uint8_t bit_width, const std::uint32_t block_bytes) {
+    using namespace pernix::internal::dispatch_registry;
+    const u16 required_operation = operation == validation::Operation::Compress
+        ? CapabilityCompression : CapabilityDecompression;
+    const u16 required_sign = sign_mode == validation::SignMode::Signed
+        ? CapabilitySignedValues : sign_mode == validation::SignMode::Unsigned ? CapabilityUnsignedValues : 0U;
+    if ((fusion_backend.operations_and_types & required_operation) == 0 ||
+        (fusion_backend.operations_and_types & required_sign) != required_sign ||
+        (fusion_backend.block_size_mask & block_size_bit(block_bytes)) == 0 ||
+        bit_width < fusion_backend.min_bit_width || bit_width > fusion_backend.max_bit_width) return;
+    if constexpr (std::is_same_v<FloatT, float>) {
+        if ((fusion_backend.operations_and_types & CapabilityF32) == 0) return;
+    } else {
+        if ((fusion_backend.operations_and_types & CapabilityF64) == 0) return;
+    }
+    for (const auto size : options.sizes) {
+        const std::array modes{MeasurementMode::Kernel, MeasurementMode::Api};
+        const std::size_t mode_count = options.register_api_mode ? 2U : 1U;
+        for (std::size_t mode_index = 0; mode_index < mode_count; ++mode_index) {
+            const auto policy_count = options.register_openmp && (!size.single_block || options.openmp_single) ? 2U : 1U;
+            for (std::size_t policy_index = 0; policy_index < policy_count; ++policy_index) {
+                const auto policy = policy_index == 0 ? validation::ExecutionPolicy::Sequential
+                                                       : validation::ExecutionPolicy::OpenMp;
+                const auto thread_count = policy == validation::ExecutionPolicy::OpenMp
+                    ? options.openmp_thread_counts.size() : 1U;
+                for (std::size_t thread_index = 0; thread_index < thread_count; ++thread_index) {
+                    if (policy == validation::ExecutionPolicy::OpenMp &&
+                        (!fusion_backend.thread_safe ||
+                         (fusion_backend.operations_and_types & CapabilityThreadSafe) == 0)) {
+                        ++report.filtered[{std::string(fusion_backend.name),
+                            std::string(validation::operation_name(operation)), "thread-safety-unsupported"}];
+                        continue;
+                    }
+                    BenchmarkCase benchmark_case{&scalar_backend, operation,
+                        std::is_same_v<FloatT, float> ? validation::ValueType::Float32 : validation::ValueType::Float64,
+                        sign_mode, policy, modes[mode_index], options.distribution, bit_width, block_bytes, size,
+                        options.seed, policy == validation::ExecutionPolicy::OpenMp
+                            ? options.openmp_thread_counts[thread_index] : 1U};
+                    benchmark_case.fusion_backend = &fusion_backend;
+                    benchmark_case.pipeline_strategy = PipelineStrategy::RegisterFused;
+                    benchmark_case.force_parallel = !options.automatic_openmp;
+                    benchmark_case.min_bytes_per_thread = options.min_bytes_per_thread;
+                    benchmark_case.explicit_sequential = options.explicit_sequential;
+                    register_case<FloatT>(report, benchmark_case);
+                }
+            }
+        }
+    }
 }
 
 template <typename ValueT>
@@ -682,6 +766,38 @@ inline void register_stage_benchmarks(RegistryReport& report, const Options& opt
                                  ? std::array{validation::ValueType::Float32, validation::ValueType::Float64}
                                  : std::array{validation::ValueType::Float32, validation::ValueType::Float32};
     const std::size_t type_count = options.both_float_types ? 2U : 1U;
+
+    for (const auto backend : {FusionBackend::X86Avx2Avx2, FusionBackend::X86Avx2Bmi2,
+                               FusionBackend::X86Avx512FVbmi}) {
+        const auto* fusion = find_fusion_backend(backend);
+        if (fusion == nullptr || !fusion->compiled) {
+            report.not_compiled.emplace_back(fusion == nullptr ? "x86-fusion" : std::string(fusion->name));
+            continue;
+        }
+        if (!fusion_backend_available(backend)) {
+            report.runtime_unavailable.emplace_back(std::string(fusion->name));
+            continue;
+        }
+        for (const auto bits : options.bit_widths) {
+            for (const auto block_bytes : options.block_sizes) {
+                for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                    if (float_types[type_index] == validation::ValueType::Float32) {
+                        register_fusion_pipeline_config<float>(report, options, *scalar_backend, *fusion,
+                            validation::Operation::Compress, validation::SignMode::NotApplicable, bits, block_bytes);
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                            register_fusion_pipeline_config<float>(report, options, *scalar_backend, *fusion,
+                                validation::Operation::Decompress, sign_mode, bits, block_bytes);
+                    } else {
+                        register_fusion_pipeline_config<double>(report, options, *scalar_backend, *fusion,
+                            validation::Operation::Compress, validation::SignMode::NotApplicable, bits, block_bytes);
+                        for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                            register_fusion_pipeline_config<double>(report, options, *scalar_backend, *fusion,
+                                validation::Operation::Decompress, sign_mode, bits, block_bytes);
+                    }
+                }
+            }
+        }
+    }
 
     for (const auto& descriptor : validation::registered_stage_backends()) {
         if (descriptor.backend == StageBackend::Scalar) continue;

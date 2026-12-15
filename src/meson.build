@@ -44,6 +44,7 @@ elif host_arch in ['aarch64', 'arm64']
 else
   core_sources += files('cpu/scalar/features.cpp')
 endif
+core_sources += files('fusion_dispatch.cpp')
 
 library_compile_args = common_cpp_args + ['-DPERNIX_BUILD_LIB=1'] + backend_definitions
 if openmp_enabled

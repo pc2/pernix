@@ -445,7 +445,7 @@ jobs:
           CC: ccache gcc
           CXX: ccache g++
         run: >-
-          meson setup build-avx512f-vbmi --buildtype=release -Dtests=enabled -Dbenchmarks=disabled -Dopenmp=enabled
+          meson setup build-avx512f-vbmi --buildtype=release -Dtests=enabled -Dbenchmarks=enabled -Dopenmp=enabled
           -Dx86_avx2=disabled -Dx86_bmi2=disabled -Dx86_avx512f=enabled -Dx86_avx512_vbmi=enabled -Darm64=disabled
 
       - name: Build AVX-512F and VBMI composition (GCC)
@@ -455,6 +455,19 @@ jobs:
       - name: Test AVX-512F and VBMI composition when supported (GCC)
         if: matrix.compiler == 'gcc'
         run: meson test -C build-avx512f-vbmi --print-errorlogs
+
+      - name: Smoke AVX-512F and VBMI fused pipelines when supported (GCC)
+        if: matrix.compiler == 'gcc'
+        run: |
+          if ! grep -qw avx512f /proc/cpuinfo || ! grep -qw avx512bw /proc/cpuinfo || ! grep -qw avx512vbmi /proc/cpuinfo; then
+            echo "AVX-512F/VBMI fused runtime unavailable; compile and capability tests still ran"
+            exit 0
+          fi
+          build-avx512f-vbmi/benchmarks/pernix-bench --pernix-suite=full \
+            --pernix-bits=1,7,8,9,12,16,24,25,31,32 --pernix-blocks=64 \
+            --pernix-sizes=4096 --pernix-threads=1,2 \
+            --benchmark_filter='^cpu/(x86-avx512f[+]x86-avx512vbmi|x86-avx512vbmi[+]x86-avx512f)/(compress|decompress)/kernel/.*pipeline:register-fused.*' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1
 
   fallback-only:
     name: fallback-only release

@@ -65,6 +65,7 @@ if avx2_enabled
   compiled_backends += ['x86-avx2']
 
   avx2_stage_fp_args = cpp_compiler.get_id() == 'msvc' ? ['/fp:strict'] : ['-ffp-contract=off', '-fno-lto']
+  avx2_fusion_fp_args = cpp_compiler.get_id() == 'msvc' ? ['/fp:strict'] : ['-ffp-contract=off', '-fno-lto']
   avx2_stage_cpp_args = common_cpp_args + [
     '-DPERNIX_BUILD_X86_AVX2_STAGES=1', '-DPERNIX_BUILD_X86_AVX2_STAGE_OBJECT=1', avx2_flag,
   ] + avx2_stage_fp_args
@@ -82,6 +83,18 @@ if avx2_enabled
   backend_targets += [avx2_stage_target]
   backend_definitions += ['-DPERNIX_BUILD_X86_AVX2_STAGES=1']
   compiled_backends += ['x86-avx2-stage']
+
+  avx2_fusion_target = static_library(
+    '_pernix_x86_avx2_fusion',
+    files('fusion/avx2_avx2.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_X86_AVX2_FUSION_OBJECT=1', avx2_flag] + avx2_fusion_fp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx2_fusion_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX2_FUSION=1']
+  compiled_backends += ['x86-avx2-avx2-fusion']
 endif
 
 bmi2_option = get_option('x86_bmi2')
@@ -110,6 +123,23 @@ if bmi2_stage_enabled
   compiled_backends += ['x86-bmi2-stage']
 endif
 
+if avx2_enabled and bmi2_stage_enabled
+  avx2_bmi2_fusion_flags = cpp_compiler.get_id() == 'msvc' ? ['/arch:AVX2'] : ['-mavx2', '-mbmi2']
+  avx2_bmi2_fusion_fp_args = cpp_compiler.get_id() == 'msvc' ? ['/fp:strict'] : ['-ffp-contract=off', '-fno-lto']
+  avx2_bmi2_fusion_target = static_library(
+    '_pernix_x86_avx2_bmi2_fusion',
+    files('fusion/avx2_bmi2.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_X86_AVX2_BMI2_FUSION_OBJECT=1'] + avx2_bmi2_fusion_flags +
+      avx2_bmi2_fusion_fp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx2_bmi2_fusion_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX2_BMI2_FUSION=1']
+  compiled_backends += ['x86-avx2-bmi2-fusion']
+endif
+
 bmi2_flags = cpp_compiler.get_id() == 'msvc' ? ['/arch:AVX2'] : ['-mavx2', '-mbmi2']
 bmi2_supported = cpp_compiler.has_multi_arguments(bmi2_flags)
 if bmi2_option.enabled() and avx2_enabled and not bmi2_supported
@@ -135,23 +165,6 @@ avx512_flags = cpp_compiler.get_id() == 'msvc' ? ['/arch:AVX512'] : [
   '-mavx512f', '-mavx512dq', '-mavx512bw', '-mavx512vl', '-mavx512vbmi',
 ]
 avx512_supported = cpp_compiler.has_multi_arguments(avx512_flags)
-if avx512_option.enabled() and not avx512_supported
-  error('x86_avx512_vbmi=enabled but the C++ compiler does not support the required AVX-512 flags')
-endif
-avx512_enabled = not avx512_option.disabled() and avx512_supported
-if avx512_enabled
-  avx512_target = static_library(
-    '_pernix_x86_avx512_vbmi',
-    files('avx512vbmi/avx512vbmi_compression.cpp', 'avx512vbmi/avx512vbmi_decompression.cpp'),
-    include_directories: project_include,
-    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_LIB=1', '-DPERNIX_BUILD_X86_AVX512_VBMI=1'] + avx512_flags,
-    pic: true,
-    install: false,
-  )
-  backend_targets += [avx512_target]
-  backend_definitions += ['-DPERNIX_BUILD_X86_AVX512_VBMI=1']
-  compiled_backends += ['x86-avx512-vbmi']
-endif
 
 # Keep the independent packing/unpacking stage in a separate object with only
 # the ISA features used by its kernels. Explicitly disable AVX-512VL so
@@ -170,7 +183,29 @@ else
   avx512_stage_vector_flags = []
 endif
 avx512_stage_supported = cpp_compiler.get_id() != 'msvc' and cpp_compiler.has_multi_arguments(avx512_stage_flags)
-if avx512_enabled and avx512_stage_supported
+avx512_enabled = not avx512_option.disabled() and avx512_supported
+avx512_stage_enabled = not avx512_option.disabled() and avx512_stage_supported
+if avx512_option.enabled() and not avx512_enabled and not avx512_stage_enabled
+  error('x86_avx512_vbmi=enabled but the C++ compiler supports neither the legacy codec nor the independent F+BW+VBMI stages')
+endif
+
+if avx512_enabled
+  avx512_target = static_library(
+    '_pernix_x86_avx512_vbmi',
+    files('avx512vbmi/avx512vbmi_compression.cpp', 'avx512vbmi/avx512vbmi_decompression.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_LIB=1', '-DPERNIX_BUILD_X86_AVX512_VBMI=1'] + avx512_flags,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx512_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX512_VBMI=1']
+  compiled_backends += ['x86-avx512-vbmi']
+elif avx512_stage_enabled
+  message('The legacy AVX-512VBMI codec needs DQ/VL, so only independent F+BW+VBMI stages are compiled')
+endif
+
+if avx512_stage_enabled
   avx512_stage_cpp_args = common_cpp_args + [
     '-DPERNIX_BUILD_X86_AVX512VBMI_STAGES=1', '-DPERNIX_BUILD_X86_AVX512VBMI_STAGE_OBJECT=1',
   ] + avx512_stage_flags + avx512_stage_vector_flags + ['-fno-lto']
@@ -188,6 +223,20 @@ if avx512_enabled and avx512_stage_supported
   backend_targets += [avx512_stage_target]
   backend_definitions += ['-DPERNIX_BUILD_X86_AVX512VBMI_STAGES=1']
   compiled_backends += ['x86-avx512vbmi-stage']
-elif avx512_enabled
-  message('The legacy AVX-512VBMI codec is enabled, but independent F+BW+VBMI stage flags are unavailable; VBMI stages are not compiled')
+endif
+
+if avx512f_enabled and avx512_stage_enabled
+  avx512_fusion_fp_args = cpp_compiler.get_id() == 'msvc' ? ['/fp:strict'] : ['-ffp-contract=off', '-fno-lto']
+  avx512_fusion_target = static_library(
+    '_pernix_x86_avx512f_vbmi_fusion',
+    files('fusion/avx512f_vbmi.cpp'),
+    include_directories: project_include,
+    cpp_args: common_cpp_args + ['-DPERNIX_BUILD_X86_AVX512_F_VBMI_FUSION_OBJECT=1'] +
+      avx512_stage_flags + avx512_stage_vector_flags + avx512_fusion_fp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [avx512_fusion_target]
+  backend_definitions += ['-DPERNIX_BUILD_X86_AVX512_F_VBMI_FUSION=1']
+  compiled_backends += ['x86-avx512f-vbmi-fusion']
 endif

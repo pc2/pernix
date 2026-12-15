@@ -1,6 +1,8 @@
 #include <pernix/backend/avx512vbmi.hpp>
 #include <pernix/detail/integer_representation.hpp>
 #include <pernix/detail/scalar_codec.hpp>
+#include "register_primitives.hpp"
+#include "register_compose.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,7 +14,7 @@
 
 namespace pernix::internal::avx512vbmi_stage {
 namespace {
-constexpr __mmask64 low_byte_mask(const unsigned count) noexcept {
+[[maybe_unused]] constexpr __mmask64 low_byte_mask(const unsigned count) noexcept {
     return count >= 64U ? ~__mmask64{0} : static_cast<__mmask64>((u64{1} << count) - 1U);
 }
 
@@ -124,7 +126,7 @@ void pack_group_values(const __m512i values, u8* output, const unsigned output_b
 
 template <unsigned Bits>
 void pack_group(const void* input, u8* output) noexcept {
-    pack_group_values<Bits>(_mm512_loadu_si512(input), output, 2U * Bits);
+    pack_group_register<Bits>(_mm512_loadu_si512(input), output, 2U * Bits);
 }
 
 template <unsigned Bits, typename IntegerT>
@@ -148,6 +150,11 @@ void pack_impl(const std::span<const IntegerT> input, const std::span<u8> output
     std::fill(output.begin() + static_cast<std::ptrdiff_t>(meaningful_bytes), output.end(), u8{0});
 }
 }  // namespace
+
+template <unsigned Bits>
+void pack_group_register(const __m512i values, u8* output, const unsigned output_bytes) noexcept {
+    composition::pack_vbmi_register<Bits>(values, output, output_bytes);
+}
 
 template <unsigned Bits, typename IntegerT>
 void pack_unchecked(const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
@@ -194,4 +201,40 @@ PERNIX_AVX512VBMI_INSTANTIATE_PACK(30);
 PERNIX_AVX512VBMI_INSTANTIATE_PACK(31);
 PERNIX_AVX512VBMI_INSTANTIATE_PACK(32);
 #undef PERNIX_AVX512VBMI_INSTANTIATE_PACK
+
+#define PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(BITS) \
+    template void pack_group_register<BITS>(__m512i, u8*, unsigned) noexcept
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(1);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(2);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(3);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(4);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(5);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(6);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(7);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(8);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(9);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(10);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(11);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(12);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(13);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(14);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(15);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(16);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(17);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(18);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(19);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(20);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(21);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(22);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(23);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(24);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(25);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(26);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(27);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(28);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(29);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(30);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(31);
+PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP(32);
+#undef PERNIX_AVX512VBMI_INSTANTIATE_PACK_GROUP
 }  // namespace pernix::internal::avx512vbmi_stage

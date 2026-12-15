@@ -638,6 +638,64 @@ and automatic small-workload fallback behavior. Mixed scalar/BMI2 pipelines inhe
 executor. AVX2 stages compose with one another or with Scalar and BMI2 stages through `StagedCompressor` and
 `StagedDecompressor`; the fused `X86Bmi2` dispatcher remains a separate codec.
 
+## Explicit staged and fused pipeline strategies
+
+`pernix::Pipeline` accepts a pipeline strategy separately from its sequential or OpenMP execution policy. The
+`Staged` strategy runs the selected independent stage pair. The `Fused` strategy requests a specialized register-level
+pipeline when the selected stage pair has one. The report records both the requested and actual strategy, the fallback
+reason, and the execution-policy report. Custom stage policies use the staged path so their behavior is preserved.
+`Compressor`, `Decompressor`, and the runtime dispatcher keep their existing automatic backend behavior.
+
+The compiled fused pairs are AVX2 quantization with AVX2 packing, AVX2 quantization with BMI2 packing, and AVX-512F
+quantization with AVX-512VBMI packing. Decompression uses the corresponding reverse pairs: AVX2 unpacking with AVX2
+dequantization, BMI2 unpacking with AVX2 dequantization, and AVX-512VBMI unpacking with AVX-512F dequantization.
+They support widths 1–32, all five block sizes, float32 and float64, signed and unsigned decompression, and batch
+execution. AVX2 fusion requires AVX2 and OS XMM/YMM state support; AVX2/BMI2 fusion also requires BMI2. AVX-512F/VBMI
+fusion requires AVX-512F, AVX-512BW, AVX-512VBMI, and OS XMM/YMM/opmask/ZMM state support. It does not require
+AVX-512DQ or AVX-512VL. These internal kernels do not expose vector register types in the public API.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+int main() {
+    constexpr unsigned bits = 12;
+    constexpr std::size_t block_bytes = 64;
+    constexpr std::size_t values = block_bytes * 8 / bits;
+    using Avx2Pipeline = pernix::Pipeline<
+        pernix::backend::AVX2, bits, block_bytes, float,
+        pernix::backend::AVX2, pernix::backend::AVX2,
+        pernix::ScalarQuantizationPolicy, pernix::ScalarPackingPolicy,
+        pernix::backend::AVX2, pernix::backend::AVX2,
+        pernix::ScalarUnpackingPolicy, pernix::ScalarDequantizationPolicy>;
+
+    std::array<float, values> input{}, restored{};
+    std::array<std::uint8_t, block_bytes> compressed{};
+    pernix::PipelineReport report{};
+    const auto status = Avx2Pipeline::compress(
+        input, 4.0F, compressed, pernix::PipelineStrategy::Fused,
+        pernix::execution::Sequential{}, &report);
+    if (status != PERNIX_STATUS_OK) return 1;
+
+    const auto decompress_status = Avx2Pipeline::decompress(
+        compressed, 0.25F, restored, true, pernix::PipelineStrategy::Fused,
+        pernix::execution::Sequential{}, &report);
+    if (decompress_status != PERNIX_STATUS_OK) return 2;
+
+    if (report.actual != pernix::PipelineStrategy::Fused ||
+        report.fallback != pernix::PipelineFallbackReason::None) return 3;
+    return 0;
+}
+```
+
+Use `PipelineStrategy::Staged` to force generic stage composition when comparing algorithms. A custom policy also
+selects the staged path and reports `PipelineFallbackReason::CustomPolicy`. A requested fused backend that is not
+compiled or is unsafe on the current CPU reports its fallback reason; the returned status still indicates whether the
+staged stages can execute. Sequential and OpenMP calls use the production batch executor for either strategy.
+
 Parallel operations require nonoverlapping input and output buffers and validate the whole workload before launching
 workers. Workers process contiguous complete blocks or value ranges; staged buffers are private. A worker error is
 reported using the lowest failing worker index, and output may be partially written. Worker exceptions are translated to

@@ -231,6 +231,51 @@ enum StageValueRepresentation : u8 {
     StagePackedBytes = 1U << 4U,
 };
 
+enum class FusionBackend : u8 {
+    None,
+    X86Avx2Avx2,
+    X86Avx2Bmi2,
+    X86Avx512FVbmi,
+};
+
+using FusionCompressF32 = pernix_status (*)(u8, u32, const f32*, f32, u8*, u32) noexcept;
+using FusionCompressF64 = pernix_status (*)(u8, u32, const f64*, f64, u8*, u32) noexcept;
+using FusionDecompressF32 = pernix_status (*)(u8, u32, const u8*, f32, f32*, u32, bool) noexcept;
+using FusionDecompressF64 = pernix_status (*)(u8, u32, const u8*, f64, f64*, u32, bool) noexcept;
+
+struct FusionBackendDescriptor {
+    FusionBackend backend;
+    std::string_view name;
+    StageBackend quantize_backend;
+    StageBackend pack_backend;
+    StageBackend unpack_backend;
+    StageBackend dequantize_backend;
+    u32 required_cpu_features;
+    bool compiled;
+    u8 min_bit_width;
+    u8 max_bit_width;
+    u16 block_size_mask;
+    u16 operations_and_types;
+    bool batch;
+    bool thread_safe;
+    FusionCompressF32 compress_f32;
+    FusionCompressF64 compress_f64;
+    FusionDecompressF32 decompress_f32;
+    FusionDecompressF64 decompress_f64;
+};
+
+inline constexpr u16 kRegisterFusionCapabilities = CapabilityF32 | CapabilityF64 | CapabilityCompression |
+                                                   CapabilityDecompression | CapabilityBatch | CapabilitySignedValues |
+                                                   CapabilityUnsignedValues | CapabilityThreadSafe;
+
+#if defined(PERNIX_BUILD_LIB) || defined(PERNIX_USE_COMPILED_LIB)
+PERNIX_API const FusionBackendDescriptor* find_fusion_backend(FusionBackend backend) noexcept;
+PERNIX_API bool fusion_backend_available(FusionBackend backend) noexcept;
+#else
+inline const FusionBackendDescriptor* find_fusion_backend(FusionBackend) noexcept { return nullptr; }
+inline bool fusion_backend_available(FusionBackend) noexcept { return false; }
+#endif
+
 struct StageCapabilities {
     u8 min_bit_width;
     u8 max_bit_width;
@@ -496,6 +541,7 @@ struct DecompressBlocksF64 {
 };
 }  // namespace dispatch_registry
 
+#if !defined(PERNIX_BUILD_LIB) || defined(PERNIX_IMPLEMENT_DISPATCH_REGISTRY)
 #if defined(PERNIX_BUILD_LIB)
 #define PERNIX_DISPATCH_LINKAGE
 #else
@@ -593,6 +639,7 @@ PERNIX_DISPATCH_LINKAGE Kernel<KernelBlocksF64Func> select_decompress_blocks_f64
 }
 
 #undef PERNIX_DISPATCH_LINKAGE
+#endif
 }  // namespace pernix::internal
 
 #endif  // PERNIX_REGISTRY_IMPL_H

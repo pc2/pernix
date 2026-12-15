@@ -412,6 +412,11 @@ TEST(BenchmarkFramework, BenchmarkNamesEncodeOnlyApplicableDimensions) {
     api.measurement_mode        = MeasurementMode::Api;
     BenchmarkCase staged        = compression;
     staged.pipeline_strategy   = PipelineStrategy::Staged;
+    BenchmarkCase register_fused = compression;
+    register_fused.pipeline_strategy = PipelineStrategy::RegisterFused;
+    register_fused.fusion_backend = pernix::internal::dispatch_registry::find_fusion_backend(
+        pernix::internal::dispatch_registry::FusionBackend::X86Avx2Avx2);
+    ASSERT_NE(register_fused.fusion_backend, nullptr);
     BenchmarkCase decompression = compression;
     decompression.operation     = pernix::validation::Operation::Decompress;
     decompression.sign_mode     = pernix::validation::SignMode::Unsigned;
@@ -420,6 +425,8 @@ TEST(BenchmarkFramework, BenchmarkNamesEncodeOnlyApplicableDimensions) {
     EXPECT_EQ(compression_name.find("/signed/"), std::string::npos);
     EXPECT_NE(benchmark_name(api), compression_name);
     EXPECT_NE(benchmark_name(staged).find("/pipeline:staged/"), std::string::npos);
+    EXPECT_NE(benchmark_name(register_fused).find("cpu/x86-avx2+x86-avx2/compress/kernel/f32/pipeline:register-fused/"),
+              std::string::npos);
     EXPECT_NE(benchmark_name(decompression).find("/decompress/kernel/f32/unsigned/"), std::string::npos);
     EXPECT_EQ(benchmark_name(compression).find("threads:"), std::string::npos);
 

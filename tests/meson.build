@@ -42,6 +42,7 @@ compiled_tests = executable(
     'arm64_sve2_stage_tests.cpp',
     'avx2_packing_tests.cpp',
     'avx512vbmi_packing_tests.cpp',
+    'x86_fusion_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,
   dependencies: [pernix_dep, gtest_dep, validation_dep],

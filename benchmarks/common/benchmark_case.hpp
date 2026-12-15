@@ -19,6 +19,7 @@ namespace pernix::benchmarks {
 enum class PipelineStrategy : std::uint8_t {
     Fused,
     Staged,
+    RegisterFused,
 };
 
 struct BenchmarkCase {
@@ -40,6 +41,7 @@ struct BenchmarkCase {
     bool explicit_sequential = false;
     const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend = nullptr;
     const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend_secondary = nullptr;
+    const pernix::internal::dispatch_registry::FusionBackendDescriptor* fusion_backend = nullptr;
 };
 
 template <typename FloatT>
@@ -51,7 +53,9 @@ std::optional<validation::Workload> case_workload(const BenchmarkCase& benchmark
 
 inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     std::string backend_name = benchmark_case.backend == nullptr ? "unknown" : std::string(benchmark_case.backend->name);
-    if (benchmark_case.stage_backend != nullptr) {
+    if (benchmark_case.fusion_backend != nullptr) {
+        backend_name = std::string(benchmark_case.fusion_backend->name);
+    } else if (benchmark_case.stage_backend != nullptr) {
         backend_name = std::string(benchmark_case.stage_backend->name);
         if (benchmark_case.operation == validation::Operation::Compress || benchmark_case.operation == validation::Operation::Decompress) {
             using StageBackend = pernix::internal::dispatch_registry::StageBackend;
@@ -102,6 +106,8 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     }
     if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
         name += "/pipeline:staged";
+    } else if (benchmark_case.pipeline_strategy == PipelineStrategy::RegisterFused) {
+        name += "/pipeline:register-fused";
     }
     name += "/bits:" + std::to_string(benchmark_case.bit_width);
     if (benchmark_case.operation != validation::Operation::Quantize && benchmark_case.operation != validation::Operation::Dequantize) {

@@ -24,8 +24,8 @@ Current callable operations are:
 
 | Operation | Implementations | Types | Sign modes | Batch support |
 |---|---|---|---|---|
-| Compression | Scalar fused and staged; AVX2/BMI2 fused when safe and available | f32, f64 | Not applicable | Yes |
-| Decompression | Scalar fused and staged; AVX2/BMI2 fused when available | f32, f64 | Signed, unsigned | Yes |
+| Compression | Scalar fused and staged; legacy AVX2/BMI2; register-fused AVX2/AVX2, AVX2/BMI2, and AVX-512F/VBMI when safe and available | f32, f64 | Not applicable | Yes |
+| Decompression | Scalar fused and staged; legacy AVX2/BMI2; register-fused AVX2/AVX2, BMI2/AVX2, and VBMI/AVX-512F when safe and available | f32, f64 | Signed, unsigned | Yes |
 | Quantization | Scalar and independent AVX2, AVX-512F, ARM NEON, and baseline SVE stages | f32, f64 | Not applicable | Whole span |
 | Dequantization | Scalar and independent AVX2, AVX-512F, ARM NEON, and baseline SVE stages | f32, f64 | Signed i32, unsigned u32 | Whole span |
 | Packing | Scalar and independent BMI2, AVX2, AVX-512VBMI, ARM NEON, and baseline SVE stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
@@ -47,11 +47,23 @@ conversion, and signed or full-range unsigned integer data. The SVE implementati
 lane counts, and each kernel observes its executing thread's vector length. Cross builds force the Google
 test and benchmark Meson subprojects, keeping target libraries isolated from host x86 dependencies.
 
-Fused compression/decompression keeps the existing benchmark names. Staged cases add `/pipeline:staged` to the name,
-for example `cpu/scalar/compress/kernel/f32/pipeline:staged/bits:12/block:64/size:single/sequential/real_time`. Staged
-`api` cases call the validated typed pipeline; fused `api` cases go through `pernix::Dispatcher`. Use identical data,
-block size, sign mode, and workload size when comparing strategies. The `single` workload reports per-block latency; a
-multi-block workload includes contiguous batch processing.
+Legacy fused compression/decompression keeps the existing benchmark names. Generic staged cases add `/pipeline:staged`,
+and the new register-composed pipelines add `/pipeline:register-fused`, for example
+`cpu/x86-avx2+x86-avx2/compress/kernel/f32/pipeline:register-fused/bits:12/block:64/size:single/sequential/real_time`.
+Staged `api` cases call the validated typed pipeline; legacy fused `api` cases go through `pernix::Dispatcher`; register
+fused `api` cases use the checked fusion dispatch shared by `pernix::Pipeline`. Kernel cases call the selected raw
+implementation after oracle preflight. Use identical data, block size, sign mode, and workload size when comparing
+strategies. The `single` workload reports per-block latency; a multi-block workload includes contiguous batch processing.
+
+The register-fused backend descriptors represent exactly three stage pairs: AVX2 quantization/packing and
+unpacking/dequantization, AVX2 quantization with BMI2 packing and BMI2 unpacking with AVX2 dequantization, and
+AVX-512F numerical stages with AVX-512VBMI packing/unpacking. Their names and the `/pipeline:register-fused` suffix
+identify the implementation actually timed. The AVX-512F/VBMI candidate requires F, BW, and VBMI for the independent
+pipeline; its availability is reported separately from the legacy AVX-512 codec, which retains its historical DQ/VL
+requirements. Runtime-unavailable fusion is omitted from timing on hosts without the required CPU and OS state.
+The register-fused pair descriptors cover all 32 widths and all five block sizes; legacy fused codec width/layout limits
+remain separate. `/pipeline:staged` and `/pipeline:register-fused` benchmark variants use the validated typed pipeline
+entry point and the production execution-policy executor.
 
 Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, `cpu/x86-avx512f/...`,
 `cpu/x86-avx512vbmi/...`, `cpu/arm64-neon/...`, `cpu/arm64-sve/...`, and `cpu/arm64-sve2/...`. AVX2,

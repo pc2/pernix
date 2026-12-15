@@ -444,22 +444,115 @@ TEST_F(Arm64Sve2StageTest, OpenMpPackingAndUnpackingMatchSequentialResults) {
     constexpr u32 kBlocks = 7;
     std::vector<u32> raw(Layout::values * kBlocks);
     for (std::size_t index = 0; index < raw.size(); ++index) raw[index] = make_raw_value(index);
-    std::vector<u8> expected(kBlockBytes * kBlocks), parallel(expected.size());
-    ASSERT_TRUE(pernix::validation::pack_raw_values(raw, kBits, kBlockBytes, expected));
-    pernix::execution::Report report;
-    ASSERT_EQ((pernix::Packer<pernix::backend::SVE2, kBits, kBlockBytes, u32>::pack_blocks(
-                  raw, parallel, kBlocks, pernix::execution::OpenMP{.threads = 4, .min_bytes_per_thread = 0, .force_parallel = true},
-                  &report)),
-              PERNIX_STATUS_OK);
-    EXPECT_EQ(parallel, expected);
-    EXPECT_EQ(report.requested_threads, 4U);
-    std::vector<u32> decoded(raw.size());
-    ASSERT_EQ((pernix::Unpacker<pernix::backend::SVE2, kBits, kBlockBytes>::unpack_blocks(
-                  parallel, decoded, kBlocks, pernix::execution::OpenMP{.threads = 2, .min_bytes_per_thread = 0, .force_parallel = true})),
-              PERNIX_STATUS_OK);
-    std::vector<u32> expected_raw(raw.size());
-    ASSERT_TRUE(pernix::validation::unpack_raw_values(expected, kBits, kBlockBytes, kBlocks, expected_raw));
-    EXPECT_EQ(decoded, expected_raw);
+
+    auto verify_configuration = [&](const u32 blocks, const pernix::execution::OpenMP policy,
+                                    const pernix::execution::FallbackReason expected_fallback) {
+        const auto value_count = static_cast<std::size_t>(blocks) * Layout::values;
+        const auto byte_count = static_cast<std::size_t>(blocks) * kBlockBytes;
+        const std::span<const u32> source(raw.data(), value_count);
+        std::vector<u8> expected(byte_count);
+        std::vector<u8> packed(byte_count, 0xc3U);
+        std::vector<u32> expected_raw(value_count);
+        std::vector<u32> decoded(value_count, 0xdeadbeefU);
+        ASSERT_TRUE(pernix::validation::pack_raw_values(source, kBits, kBlockBytes, expected));
+        ASSERT_TRUE(pernix::validation::unpack_raw_values(expected, kBits, kBlockBytes, blocks, expected_raw));
+
+        pernix::execution::Report pack_report;
+        ASSERT_EQ((pernix::Packer<pernix::backend::SVE2, kBits, kBlockBytes, u32>::pack_blocks(
+                      source, packed, blocks, policy, &pack_report)), PERNIX_STATUS_OK);
+        EXPECT_EQ(packed, expected);
+        EXPECT_EQ(pack_report.requested_threads, policy.threads);
+        EXPECT_EQ(pack_report.fallback, expected_fallback);
+        const unsigned expected_threads = expected_fallback == pernix::execution::FallbackReason::None
+                                              ? std::min(policy.threads, blocks)
+                                              : 1U;
+        EXPECT_EQ(pack_report.actual_threads, expected_threads);
+
+        pernix::execution::Report unpack_report;
+        ASSERT_EQ((pernix::Unpacker<pernix::backend::SVE2, kBits, kBlockBytes>::unpack_blocks(
+                      packed, decoded, blocks, policy, &unpack_report)), PERNIX_STATUS_OK);
+        EXPECT_EQ(decoded, expected_raw);
+        EXPECT_EQ(unpack_report.requested_threads, policy.threads);
+        EXPECT_EQ(unpack_report.fallback, expected_fallback);
+        EXPECT_EQ(unpack_report.actual_threads, expected_threads);
+
+        const auto expected_effective = expected_fallback == pernix::execution::FallbackReason::None
+                                            ? pernix::execution::EffectivePolicy::OpenMPExecution
+                                            : pernix::execution::EffectivePolicy::Sequential;
+        EXPECT_EQ(pack_report.effective, expected_effective);
+        EXPECT_EQ(unpack_report.effective, expected_effective);
+    };
+
+    // Forced execution with one, two, and four requested workers over a
+    // nondivisible seven-block range exercises the production batch executor.
+    for (const unsigned workers : {1U, 2U, 4U}) {
+        verify_configuration(kBlocks,
+                             pernix::execution::OpenMP{.threads = workers, .min_bytes_per_thread = 0, .force_parallel = true},
+                             pernix::execution::FallbackReason::None);
+    }
+
+    // With only two work units, the executor must cap a four-worker request
+    // to the available block count while preserving exact output.
+    verify_configuration(2U,
+                         pernix::execution::OpenMP{.threads = 4, .min_bytes_per_thread = 0, .force_parallel = true},
+                         pernix::execution::FallbackReason::None);
+
+    // The normal threshold policy falls back on a small SVE2 batch and reports
+    // that it executed sequentially.
+    verify_configuration(kBlocks,
+                         pernix::execution::OpenMP{.threads = 4, .min_bytes_per_thread = 1024, .force_parallel = false},
+                         pernix::execution::FallbackReason::Threshold);
+
+    // Concurrent callers use independent inputs and output storage while each
+    // invokes the production OpenMP pack and unpack APIs.
+    constexpr unsigned kClients = 4;
+    std::array<std::vector<u32>, kClients> concurrent_raw;
+    std::array<std::vector<u8>, kClients> concurrent_expected;
+    std::array<std::vector<u32>, kClients> concurrent_expected_raw;
+    std::array<std::vector<u8>, kClients> concurrent_packed;
+    std::array<std::vector<u32>, kClients> concurrent_decoded;
+    std::array<pernix::execution::Report, kClients> concurrent_pack_reports{};
+    std::array<pernix::execution::Report, kClients> concurrent_unpack_reports{};
+    std::array<pernix_status, kClients> pack_status{};
+    std::array<pernix_status, kClients> unpack_status{};
+    std::array<std::thread, kClients> clients;
+    for (unsigned client = 0; client < kClients; ++client) {
+        concurrent_raw[client].resize(raw.size());
+        for (std::size_t index = 0; index < raw.size(); ++index)
+            concurrent_raw[client][index] = make_raw_value(index + client * 19U);
+        concurrent_expected[client].resize(kBlockBytes * kBlocks);
+        concurrent_expected_raw[client].resize(raw.size());
+        concurrent_packed[client].resize(kBlockBytes * kBlocks, 0x5aU);
+        concurrent_decoded[client].resize(raw.size(), 0xabcdefabU);
+        ASSERT_TRUE(pernix::validation::pack_raw_values(concurrent_raw[client], kBits, kBlockBytes,
+                                                        concurrent_expected[client]));
+        ASSERT_TRUE(pernix::validation::unpack_raw_values(concurrent_expected[client], kBits, kBlockBytes,
+                                                          kBlocks, concurrent_expected_raw[client]));
+    }
+    for (unsigned client = 0; client < kClients; ++client) {
+        clients[client] = std::thread([&, client] {
+            const pernix::execution::OpenMP policy{.threads = 2, .min_bytes_per_thread = 0, .force_parallel = true};
+            pack_status[client] = pernix::Packer<pernix::backend::SVE2, kBits, kBlockBytes, u32>::pack_blocks(
+                concurrent_raw[client], concurrent_packed[client], kBlocks, policy, &concurrent_pack_reports[client]);
+            if (pack_status[client] == PERNIX_STATUS_OK)
+                unpack_status[client] = pernix::Unpacker<pernix::backend::SVE2, kBits, kBlockBytes>::unpack_blocks(
+                    concurrent_packed[client], concurrent_decoded[client], kBlocks, policy,
+                    &concurrent_unpack_reports[client]);
+        });
+    }
+    for (auto& client : clients) client.join();
+    for (unsigned client = 0; client < kClients; ++client) {
+        EXPECT_EQ(pack_status[client], PERNIX_STATUS_OK);
+        EXPECT_EQ(unpack_status[client], PERNIX_STATUS_OK);
+        EXPECT_EQ(concurrent_packed[client], concurrent_expected[client]);
+        EXPECT_EQ(concurrent_decoded[client], concurrent_expected_raw[client]);
+        EXPECT_EQ(concurrent_pack_reports[client].effective, pernix::execution::EffectivePolicy::OpenMPExecution);
+        EXPECT_EQ(concurrent_unpack_reports[client].effective, pernix::execution::EffectivePolicy::OpenMPExecution);
+        EXPECT_EQ(concurrent_pack_reports[client].requested_threads, 2U);
+        EXPECT_EQ(concurrent_unpack_reports[client].requested_threads, 2U);
+        EXPECT_EQ(concurrent_pack_reports[client].actual_threads, 2U);
+        EXPECT_EQ(concurrent_unpack_reports[client].actual_threads, 2U);
+    }
 }
 
 #if defined(__linux__) && defined(PR_SVE_SET_VL) && defined(PR_SVE_VL_LEN_MASK)

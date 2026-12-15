@@ -91,6 +91,10 @@ const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions
             return pipeline_support::select_staged_pipeline<FloatT, backend::SVE, backend::SVE,
                                                               backend::NEON, backend::NEON>(benchmark_case.bit_width,
                                                                                               benchmark_case.block_bytes);
+        if (packing_backend == StageBackend::Arm64Sve2)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::SVE2, backend::SVE2,
+                                                              backend::NEON, backend::NEON>(benchmark_case.bit_width,
+                                                                                             benchmark_case.block_bytes);
         return nullptr;
     }
     if (benchmark_case.stage_backend->backend == StageBackend::Arm64Sve) {
@@ -109,7 +113,27 @@ const pipeline_support::StagedPipelineFunctions<FloatT>* select_staged_functions
             return pipeline_support::select_staged_pipeline<FloatT, backend::SVE, backend::SVE,
                                                               backend::SVE, backend::SVE>(benchmark_case.bit_width,
                                                                                            benchmark_case.block_bytes);
+        if (packing_backend == StageBackend::Arm64Sve2)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::SVE2, backend::SVE2,
+                                                              backend::SVE, backend::SVE>(benchmark_case.bit_width,
+                                                                                           benchmark_case.block_bytes);
         return nullptr;
+    }
+    if (benchmark_case.stage_backend_secondary != nullptr &&
+        benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Sve2) {
+        const auto numeric_backend = benchmark_case.stage_backend->backend;
+        if (numeric_backend == StageBackend::Scalar)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::SVE2, backend::SVE2,
+                                                              backend::Scalar, backend::Scalar>(benchmark_case.bit_width,
+                                                                                                 benchmark_case.block_bytes);
+        if (numeric_backend == StageBackend::Arm64Neon)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::SVE2, backend::SVE2,
+                                                              backend::NEON, backend::NEON>(benchmark_case.bit_width,
+                                                                                             benchmark_case.block_bytes);
+        if (numeric_backend == StageBackend::Arm64Sve)
+            return pipeline_support::select_staged_pipeline<FloatT, backend::SVE2, backend::SVE2,
+                                                              backend::SVE, backend::SVE>(benchmark_case.bit_width,
+                                                                                           benchmark_case.block_bytes);
     }
     if (benchmark_case.stage_backend->backend == StageBackend::Scalar &&
         benchmark_case.stage_backend_secondary != nullptr &&

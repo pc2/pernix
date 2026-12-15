@@ -206,6 +206,15 @@ TEST(BenchmarkFramework, SharedRegistryDescribesAvailableOperations) {
     for (const auto& descriptor : backends) {
         EXPECT_FALSE(descriptor.name.empty());
         EXPECT_FALSE(architecture_name(descriptor.backend).empty());
+        if (descriptor.name == "arm64-sve2") {
+            EXPECT_FALSE(supports_operation(descriptor, Operation::Compress));
+            EXPECT_FALSE(supports_operation(descriptor, Operation::Decompress));
+            EXPECT_FALSE(supports_operation(descriptor, Operation::Pack));
+            EXPECT_FALSE(supports_operation(descriptor, Operation::Unpack));
+            EXPECT_FALSE(is_thread_safe(descriptor));
+            EXPECT_FALSE(supports_native_batch(descriptor));
+            continue;
+        }
         const bool legacy_decompression_only = descriptor.backend == pernix::Backend::Arm64Neon;
         EXPECT_EQ(supports_operation(descriptor, Operation::Compress), !legacy_decompression_only);
         EXPECT_TRUE(supports_operation(descriptor, Operation::Decompress));
@@ -485,10 +494,12 @@ TEST(BenchmarkFramework, SveAndMixedArmPipelineNamesPreserveStageOrder) {
     const auto* scalar_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Scalar);
     const auto* neon_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Neon);
     const auto* sve_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Sve);
+    const auto* sve2_stages = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Sve2);
     ASSERT_NE(scalar, nullptr);
     ASSERT_NE(scalar_stages, nullptr);
     ASSERT_NE(neon_stages, nullptr);
     ASSERT_NE(sve_stages, nullptr);
+    ASSERT_NE(sve2_stages, nullptr);
 
     BenchmarkCase benchmark_case{
         scalar,
@@ -511,6 +522,14 @@ TEST(BenchmarkFramework, SveAndMixedArmPipelineNamesPreserveStageOrder) {
     EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-sve+scalar/compress/"), std::string::npos);
 
     benchmark_case.stage_backend = scalar_stages;
+    benchmark_case.stage_backend_secondary = sve2_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/scalar+arm64-sve2/compress/"), std::string::npos);
+
+    benchmark_case.stage_backend = sve_stages;
+    benchmark_case.stage_backend_secondary = sve2_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-sve+arm64-sve2/compress/"), std::string::npos);
+
+    benchmark_case.stage_backend = scalar_stages;
     benchmark_case.stage_backend_secondary = sve_stages;
     EXPECT_NE(benchmark_name(benchmark_case).find("cpu/scalar+arm64-sve/compress/"), std::string::npos);
 
@@ -530,6 +549,10 @@ TEST(BenchmarkFramework, SveAndMixedArmPipelineNamesPreserveStageOrder) {
     benchmark_case.stage_backend = sve_stages;
     benchmark_case.stage_backend_secondary = scalar_stages;
     EXPECT_NE(benchmark_name(benchmark_case).find("cpu/scalar+arm64-sve/decompress/"), std::string::npos);
+
+    benchmark_case.stage_backend = scalar_stages;
+    benchmark_case.stage_backend_secondary = sve2_stages;
+    EXPECT_NE(benchmark_name(benchmark_case).find("cpu/arm64-sve2+scalar/decompress/"), std::string::npos);
 }
 
 TEST(BenchmarkFramework, CustomBenchmarkOptionsRejectInvalidValues) {

@@ -136,16 +136,29 @@ jobs:
         run: >-
           meson setup build-aarch64-qemu --cross-file cross/aarch64-linux-gnu.ini --buildtype=release
           -Dtests=enabled -Dexamples=true -Dbenchmarks=enabled -Dinstall=true -Dopenmp=enabled
-          -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=disabled
+          -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=enabled
 
       - name: Build AArch64 targets
         run: meson compile -C build-aarch64-qemu -j 2
 
+      - name: Execute and inspect the baseline SVE2 instruction probe
+        run: |
+          PERNIX_QEMU_CPU=max scripts/aarch64-qemu-wrapper.sh build-aarch64-qemu/tests/pernix-sve2-probe
+          aarch64-linux-gnu-objdump -d build-aarch64-qemu/tests/pernix-sve2-probe > build-aarch64-qemu/sve2-probe.disassembly.txt
+          rg -q '\b(tbl|uqxtnb|uqxtnt)\b' build-aarch64-qemu/sve2-probe.disassembly.txt
+
       - name: Run full AArch64 test suite under baseline QEMU
         run: meson test -C build-aarch64-qemu --print-errorlogs
 
-      - name: Validate SVE-only execution at every architectural vector length
+      - name: Validate SVE and SVE2 execution at every architectural vector length
         run: scripts/run-aarch64-sve-vl-matrix.sh build-aarch64-qemu
+
+      - name: Reject SVE2 on NEON-only and SVE-only CPU profiles
+        run: |
+          PERNIX_QEMU_CPU=cortex-a72 scripts/aarch64-qemu-wrapper.sh build-aarch64-qemu/tests/pernix-tests \
+            --gtest_filter='Arm64Sve2DispatchTest.UnsupportedSVE2OperationsAreRejectedWithoutWritingOutput'
+          PERNIX_QEMU_CPU=a64fx scripts/aarch64-qemu-wrapper.sh build-aarch64-qemu/tests/pernix-tests \
+            --gtest_filter='Arm64Sve2DispatchTest.UnsupportedSVE2OperationsAreRejectedWithoutWritingOutput'
 
       - name: Verify NEON benchmark registration and correctness preflight
         run: >-
@@ -168,6 +181,21 @@ jobs:
           rg -Fq 'cpu/arm64-sve+arm64-sve/compress/' build-aarch64-qemu/sve-benchmark-smoke.json
           rg -Fq 'cpu/arm64-neon+arm64-sve/decompress/' build-aarch64-qemu/sve-benchmark-smoke.json
 
+      - name: Verify SVE2 integer benchmarks and mixed pipelines
+        run: |
+          OMP_NUM_THREADS=2 PERNIX_QEMU_CPU=max,sve-default-vector-length=48 scripts/aarch64-qemu-wrapper.sh \
+            build-aarch64-qemu/benchmarks/pernix-bench \
+            --pernix-suite=full --pernix-bits=12 --pernix-blocks=64 --pernix-sizes=single \
+            --pernix-threads=2 --pernix-openmp-single=true \
+            --benchmark_filter='^cpu/(arm64-sve2|scalar[+]arm64-sve2|arm64-neon[+]arm64-sve2|arm64-sve[+]arm64-sve2|arm64-sve2[+]scalar|arm64-sve2[+]arm64-neon|arm64-sve2[+]arm64-sve)/(pack|unpack|compress|decompress)/.*' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1 \
+            --benchmark_out=build-aarch64-qemu/sve2-benchmark-smoke.json \
+            --benchmark_out_format=json > build-aarch64-qemu/sve2-benchmark-smoke.txt 2>&1
+          rg -q '"sve2_vector_lengths_bytes": "48"' build-aarch64-qemu/sve2-benchmark-smoke.json
+          rg -Fq 'cpu/arm64-sve2/pack/' build-aarch64-qemu/sve2-benchmark-smoke.json
+          rg -Fq 'cpu/arm64-sve+arm64-sve2/compress/' build-aarch64-qemu/sve2-benchmark-smoke.json
+          rg -Fq 'cpu/arm64-sve2+arm64-sve/decompress/' build-aarch64-qemu/sve2-benchmark-smoke.json
+
       - name: Verify NEON-disabled Scalar build
         run: |
           meson setup build-aarch64-scalar --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
@@ -186,6 +214,17 @@ jobs:
             --gtest_filter='Arm64SveStageTest.RegistryAdvertisesAllIndependentStages:Arm64SveStageTest.QuantizationMatchesIndependentOracleInEveryRoundingMode:Arm64SveStageTest.DequantizationPreservesSignedAndFullUnsignedValues:Arm64SveStageTest.ReportsTheExecutingThreadsVectorLength:Arm64SveStageTest.PredicateDrivenTailsFollowTheRuntimeLaneCount:Arm64SveStageTest.PackingAndUnpackingMatchIndependentBitOracleForAllWidthsAndBlocks:Arm64SveStageTest.MixedAndCompletePipelinesMatchOracleAcrossWidthsAndBlocks:Arm64SveStageTest.ConcurrentCallersUseIndependentCompletePipelines:Arm64SveStageTest.WorkerThreadsUseTheirOwnVectorLengthsWhenTheKernelAllowsIt:Arm64SveStageTest.ExactTailLoadsAndStoresStopAtGuardPages'
           PERNIX_QEMU_CPU=a64fx scripts/aarch64-qemu-wrapper.sh build-aarch64-sve-only/examples/pernix_example_sve_stages
 
+      - name: Verify SVE2-only stages without SVE or NEON
+        run: |
+          meson setup build-aarch64-sve2-only --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+            -Dtests=enabled -Dbenchmarks=disabled -Dexamples=true -Dinstall=false -Dopenmp=disabled \
+            -Darm64=enabled -Darm64_neon=disabled -Darm64_sve=disabled -Darm64_sve2=enabled
+          meson compile -C build-aarch64-sve2-only -j 2
+          PERNIX_QEMU_CPU=max,sve-default-vector-length=48 scripts/aarch64-qemu-wrapper.sh \
+            build-aarch64-sve2-only/tests/pernix-tests \
+            --gtest_filter='Arm64Sve2StageTest.RegistryAdvertisesOnlyIndependentIntegerStages:Arm64Sve2StageTest.ReportsExecutingThreadsVectorLengthAndLinuxCapabilities:Arm64Sve2StageTest.PackingAndUnpackingMatchOracleAndOtherBackendsForAllWidthsAndBlocks:Arm64Sve2StageTest.MixedScalarAndVectorPipelinesMatchOracleAcrossWidthsAndBlocks:Arm64Sve2StageTest.ExactTailLoadsAndStoresStopAtGuardPages'
+          PERNIX_QEMU_CPU=max scripts/aarch64-qemu-wrapper.sh build-aarch64-sve2-only/examples/pernix_example_sve2_stages
+
   aarch64-qemu-clang:
     name: AArch64 Clang cross validation
     runs-on: ubuntu-latest
@@ -203,7 +242,7 @@ jobs:
         run: >-
           meson setup build-aarch64-clang --cross-file cross/aarch64-linux-gnu-clang.ini --buildtype=release
           -Dtests=enabled -Dbenchmarks=disabled -Dexamples=false -Dinstall=false -Dopenmp=disabled
-          -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=disabled
+          -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=enabled
 
       - name: Build Clang AArch64 targets
         run: meson compile -C build-aarch64-clang -j 2
@@ -219,6 +258,13 @@ jobs:
         run: >-
           scripts/aarch64-qemu-wrapper.sh build-aarch64-clang/tests/pernix-tests
           --gtest_filter='Arm64SveStageTest.RegistryAdvertisesAllIndependentStages:Arm64SveStageTest.QuantizationMatchesIndependentOracleInEveryRoundingMode:Arm64SveStageTest.DequantizationPreservesSignedAndFullUnsignedValues:Arm64SveStageTest.ReportsTheExecutingThreadsVectorLength:Arm64SveStageTest.PredicateDrivenTailsFollowTheRuntimeLaneCount:Arm64SveStageTest.PackingAndUnpackingMatchIndependentBitOracleForAllWidthsAndBlocks:Arm64SveStageTest.MixedAndCompletePipelinesMatchOracleAcrossWidthsAndBlocks:Arm64SveStageTest.ConcurrentCallersUseIndependentCompletePipelines:Arm64SveStageTest.ExactTailLoadsAndStoresStopAtGuardPages'
+
+      - name: Run Clang SVE2 stages at a non-power-of-two vector length
+        env:
+          PERNIX_QEMU_CPU: max,sve-default-vector-length=48
+        run: >-
+          scripts/aarch64-qemu-wrapper.sh build-aarch64-clang/tests/pernix-tests
+          --gtest_filter='Arm64Sve2StageTest.RegistryAdvertisesOnlyIndependentIntegerStages:Arm64Sve2StageTest.ReportsExecutingThreadsVectorLengthAndLinuxCapabilities:Arm64Sve2StageTest.PackingAndUnpackingMatchOracleAndOtherBackendsForAllWidthsAndBlocks:Arm64Sve2StageTest.MixedScalarAndVectorPipelinesMatchOracleAcrossWidthsAndBlocks:Arm64Sve2StageTest.ExactTailLoadsAndStoresStopAtGuardPages'
 
   x86_64-bmi2-stages:
     name: x86-64 BMI2 stages without AVX2

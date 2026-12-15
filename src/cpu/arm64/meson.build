@@ -98,10 +98,19 @@ endif
 sve2_option = get_option('arm64_sve2')
 sve2_flag = '-march=armv8.2-a+sve2'
 sve2_supported = cpp_compiler.has_argument(sve2_flag)
-if sve2_option.enabled() and not sve2_supported
-  error('arm64_sve2=enabled but the C++ compiler does not support ' + sve2_flag)
+sve2_stage_flag = '-march=armv8-a+sve2'
+sve2_stage_autovectorization_flags = []
+if cpp_compiler.get_id() == 'gcc'
+  sve2_stage_autovectorization_flags = ['-fno-tree-vectorize']
+elif cpp_compiler.get_id() == 'clang'
+  sve2_stage_autovectorization_flags = ['-fno-vectorize', '-fno-slp-vectorize']
 endif
-sve2_enabled = not sve2_option.disabled() and sve2_supported
+sve2_stage_flags = [sve2_stage_flag, '-msve-vector-bits=scalable'] + sve2_stage_autovectorization_flags
+sve2_stage_supported = cpp_compiler.has_multi_arguments(sve2_stage_flags)
+if sve2_option.enabled() and (not sve2_supported or not sve2_stage_supported)
+  error('arm64_sve2=enabled but the C++ compiler lacks the legacy SVE2 target flags or baseline scalable SVE2 stage flags')
+endif
+sve2_enabled = not sve2_option.disabled() and sve2_supported and sve2_stage_supported
 if sve2_enabled
   sve2_target = static_library(
     '_pernix_arm64_sve2',
@@ -114,6 +123,25 @@ if sve2_enabled
   backend_targets += [sve2_target]
   backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE2=1']
   compiled_backends += ['arm64-sve2']
+
+  sve2_stage_cpp_args = common_cpp_args + [
+    '-DPERNIX_BUILD_ARM64_SVE2_STAGES=1', '-DPERNIX_BUILD_ARM64_SVE2_STAGE_OBJECT=1',
+    sve2_stage_flag, '-msve-vector-bits=scalable', '-fno-lto',
+  ] + sve2_stage_autovectorization_flags
+  if get_option('default_library') != 'static'
+    sve2_stage_cpp_args += ['-DPERNIX_SHARED=1']
+  endif
+  sve2_stage_target = static_library(
+    '_pernix_arm64_sve2_stages',
+    files('sve2/packing.cpp', 'sve2/unpacking.cpp'),
+    include_directories: project_include,
+    cpp_args: sve2_stage_cpp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [sve2_stage_target]
+  backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE2_STAGES=1']
+  compiled_backends += ['arm64-sve2-stages']
 else
   backend_definitions += ['-DPERNIX_DISABLE_ARM64_SVE2=1']
 endif

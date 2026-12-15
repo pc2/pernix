@@ -434,6 +434,47 @@ exposes SVE stages under `cpu/arm64-sve/` and staged pipelines under `cpu/arm64-
 SVE is available. QEMU results establish functionality only; native SVE performance must be measured on physical
 SVE hardware.
 
+### Independent ARM SVE2 packing and unpacking
+
+`-Darm64_sve2=enabled` builds a separate, scalable SVE2 integer-stage target alongside the existing legacy SVE2 codec.
+The public stage tag is `pernix::backend::SVE2`; it provides signed and raw `Packer` operations and raw `Unpacker`
+operations for widths 1–32 and block sizes 64, 128, 256, 512, and 1024 bytes. It intentionally does not provide
+SVE2 quantization or dequantization. Compose it with Scalar, NEON, or baseline SVE floating-point stages.
+
+The runtime check requires both Linux `HWCAP_SVE` and `HWCAP2_SVE2`. The isolated target uses
+`-march=armv8-a+sve2 -msve-vector-bits=scalable -fno-lto`; its compiler flags do not propagate to consumers or the
+baseline SVE target. The implementation uses baseline SVE2 only. It does not require SVE2-BITPERM, SVE2.1, SME,
+cryptographic extensions, dot product, or i8mm.
+
+Packing assembles 32-bit output words, extracts each byte with unsigned saturating narrow-bottom operations after
+masking each byte to 0–255, then uses a predicated four-way byte store. This avoids the baseline SVE packer's output
+word scratch array while retaining exact little-endian bitstream bytes and zero padding. Unpacking copies exactly one
+block into bounded word scratch, loads two contiguous scalable word vectors, then uses SVE2 `TBL` across both vectors
+to gather each field's source word and its optional spill word before the standard variable shifts and mask. The
+lookup indices are
+32-bit word indices: even at a 256-byte VL the two-vector table has at most 128 word entries, so every valid index is
+representable. Neither algorithm assumes a fixed or power-of-two VL; each call reads the executing thread's active
+vector length.
+
+This example exercises signed packing, raw packing, raw unpacking, the SVE+SVE2 compression/decompression pipeline,
+and the Scalar+SVE2 pipeline:
+
+```bash
+meson setup build-sve2-qemu --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+  -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=enabled \
+  -Dtests=enabled -Dexamples=true -Dbenchmarks=enabled -Dopenmp=enabled
+meson compile -C build-sve2-qemu -j 2
+PERNIX_QEMU_CPU=max scripts/aarch64-qemu-wrapper.sh build-sve2-qemu/examples/pernix_example_sve2_stages
+```
+
+For a build where only Scalar and SVE2 are compiled, use `-Darm64_neon=disabled -Darm64_sve=disabled` while keeping
+`-Darm64_sve2=enabled`. `scripts/run-aarch64-sve-vl-matrix.sh build-sve2-qemu` reuses one test binary and library at
+all 16 architectural VLs, verifies the reported SVE/SVE2 HWCAP values and actual VL, compares oracle bytes, and
+cross-decodes the shared serialization artifact. It also checks that a64fx (SVE without SVE2) and cortex-a72 (NEON
+without SVE) reject explicit SVE2 calls without modifying outputs. SVE2 stage and mixed-pipeline benchmarks use the
+existing benchmark registry; filter with `arm64-sve2`, `scalar+arm64-sve2`, `arm64-neon+arm64-sve2`, or
+`arm64-sve+arm64-sve2`. QEMU timings are functional smoke results, not native performance measurements.
+
 ### Independent AVX2 stage example
 
 Enable the compiled stages with `-Dx86_avx2=enabled -Dx86_bmi2=disabled`; consumers link the compiled PERNIX library

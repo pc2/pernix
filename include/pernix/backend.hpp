@@ -23,6 +23,7 @@ struct AVX512F {};
 struct AVX512VBMI {};
 struct NEON {};
 struct SVE {};
+struct SVE2 {};
 }  // namespace backend
 
 namespace internal::dispatch_registry {

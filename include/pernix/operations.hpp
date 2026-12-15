@@ -8,6 +8,7 @@
 #include <pernix/backend/avx512vbmi.hpp>
 #include <pernix/backend/neon.hpp>
 #include <pernix/backend/sve.hpp>
+#include <pernix/backend/sve2.hpp>
 #include <pernix/execution.hpp>
 
 #include <span>

@@ -54,7 +54,8 @@ block size, sign mode, and workload size when comparing strategies. The `single`
 multi-block workload includes contiguous batch processing.
 
 Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, `cpu/x86-avx512f/...`,
-`cpu/x86-avx512vbmi/...`, `cpu/arm64-neon/...`, and `cpu/arm64-sve/...`. AVX2, AVX-512VBMI, NEON, and SVE packing
+`cpu/x86-avx512vbmi/...`, `cpu/arm64-neon/...`, `cpu/arm64-sve/...`, and `cpu/arm64-sve2/...`. AVX2,
+AVX-512VBMI, NEON, SVE, and SVE2 packing
 benchmarks cover signed `i32` and raw `u32`; unpacking returns
 raw `u32`. Mixed staged codec names include combinations such as
 `cpu/x86-avx2+x86-avx2/...`, `cpu/scalar+x86-avx2/...`, `cpu/x86-avx2+scalar/...`, and
@@ -68,6 +69,11 @@ NEON mixed pipelines use `cpu/arm64-neon+scalar/...`, `cpu/scalar+arm64-neon/...
 `cpu/arm64-sve+arm64-sve/...`, `cpu/arm64-sve+arm64-neon/...`, and `cpu/arm64-neon+arm64-sve/...`. SVE benchmark
 JSON context includes the runtime vector length observed on the main thread and, when OpenMP is enabled, the lengths
 observed on worker threads. A worker length is diagnostic metadata and is never reused to size another thread's vectors.
+SVE2 integer benchmarks use the independent SVE2 pack/unpack stages and compose them with Scalar, NEON, or SVE numeric
+stages. Example pipeline names include `cpu/scalar+arm64-sve2/...`, `cpu/arm64-neon+arm64-sve2/...`,
+`cpu/arm64-sve+arm64-sve2/...`, and the corresponding unpack-first decompression names. SVE2 has no duplicate
+quantize/dequantize benchmark entries. The JSON context reports SVE2 runtime vector lengths separately, including
+worker-thread lengths when OpenMP is enabled.
 Under QEMU, restrict benchmark preflight to a few widths, a single block size, and `single` workloads; emulated timings
 do not represent native ARM performance.
 

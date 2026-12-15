@@ -95,9 +95,129 @@ if rg -q '\[  SKIPPED \]' "$log"; then
     exit 1
 fi
 
+sve2_cache_dir=${PERNIX_SVE2_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pernix/sve2-modernization/qemu/vl-matrix}
+mkdir -p "$sve2_cache_dir"
+sve2_list_log="$sve2_cache_dir/gtest-list.txt"
+if PERNIX_QEMU_CPU=cortex-a72 "$script_dir/aarch64-qemu-wrapper.sh" "$test_binary" --gtest_list_tests >"$sve2_list_log" 2>&1 &&
+    rg -q '^  RegistryAdvertisesOnlyIndependentIntegerStages$' "$sve2_list_log"; then
+    sve2_artifact="$sve2_cache_dir/cross-vector-length-reference.bin"
+    sve2_reference_hash=
+    first_sve2_run=true
+    printf 'SVE2 test binary identity: %s\n' "$binary_hash"
+    printf 'SVE2 matrix artifacts: %s\n' "$sve2_cache_dir"
+
+    for vector_bytes in $(seq 16 16 256); do
+        cpu="max,sve-default-vector-length=$vector_bytes"
+        mode=read
+        if [[ "$first_sve2_run" == true ]]; then
+            mode=write
+        fi
+        log="$sve2_cache_dir/max-vl-${vector_bytes}-bytes.txt"
+        if PERNIX_SVE2_INTEROP_FILE="$sve2_artifact" PERNIX_SVE2_INTEROP_MODE="$mode" \
+            PERNIX_QEMU_CPU="$cpu" "$script_dir/aarch64-qemu-wrapper.sh" "$test_binary" \
+            --gtest_filter='Arm64Sve2StageTest.*' >"$log" 2>&1; then
+            cat "$log"
+        else
+            cat "$log" >&2
+            exit 1
+        fi
+        actual=$(sed -n 's/^SVE2_ACTUAL_VL_BYTES=//p' "$log" | tail -n 1)
+        [[ "$actual" == "$vector_bytes" ]] || {
+            printf 'SVE2 requested %s bytes but the test process observed %s bytes.\n' "$vector_bytes" "${actual:-missing}" >&2
+            exit 1
+        }
+        hwcap=$(sed -n 's/^SVE2_HWCAP=//p' "$log" | tail -n 1)
+        hwcap2=$(sed -n 's/^SVE2_HWCAP2=//p' "$log" | tail -n 1)
+        [[ -n "$hwcap" && -n "$hwcap2" && "$hwcap" != 0 && "$hwcap2" != 0 ]] || {
+            printf 'SVE/SVE2 HWCAP metadata is missing at %s bytes.\n' "$vector_bytes" >&2
+            exit 1
+        }
+        rg -q '^SVE2_BACKEND_EXECUTED=arm64-sve2$' "$log" || {
+            printf 'SVE2 backend execution was not confirmed at %s bytes.\n' "$vector_bytes" >&2
+            exit 1
+        }
+        interop_hash=$(sed -n 's/^SVE2_INTEROP_HASH=//p' "$log" | tail -n 1)
+        [[ -n "$interop_hash" ]] || {
+            printf 'Missing SVE2 cross-vector-length fingerprint at %s bytes.\n' "$vector_bytes" >&2
+            exit 1
+        }
+        if [[ -z "$sve2_reference_hash" ]]; then
+            sve2_reference_hash=$interop_hash
+        elif [[ "$interop_hash" != "$sve2_reference_hash" ]]; then
+            printf 'SVE2 cross-vector-length fingerprint changed at %s bytes.\n' "$vector_bytes" >&2
+            exit 1
+        fi
+        if rg -q '\[  SKIPPED \]' "$log"; then
+            printf 'SVE2 correctness run at %s bytes skipped tests.\n' "$vector_bytes" >&2
+            exit 1
+        fi
+        printf 'SVE2 requested_vl=%s actual_vl=%s cpu=%s HWCAP=%s HWCAP2=%s interop_hash=%s\n' \
+            "$vector_bytes" "$actual" "$cpu" "$hwcap" "$hwcap2" "$interop_hash"
+        first_sve2_run=false
+    done
+
+    log="$sve2_cache_dir/sve-pack-to-sve2-unpack-vl-256.txt"
+    if PERNIX_SVE2_INTEROP_FILE="$artifact" PERNIX_SVE2_INTEROP_MODE=read \
+        PERNIX_QEMU_CPU=max,sve-default-vector-length=256 \
+        "$script_dir/aarch64-qemu-wrapper.sh" "$test_binary" \
+        --gtest_filter='Arm64Sve2StageTest.ReportsExecutingThreadsVectorLengthAndLinuxCapabilities:Arm64Sve2StageTest.CrossVectorLengthArtifactsMatchAndDecode' >"$log" 2>&1; then
+        cat "$log"
+    else
+        cat "$log" >&2
+        exit 1
+    fi
+    actual=$(sed -n 's/^SVE2_ACTUAL_VL_BYTES=//p' "$log" | tail -n 1)
+    interop_hash=$(sed -n 's/^SVE2_INTEROP_HASH=//p' "$log" | tail -n 1)
+    [[ "$actual" == 256 && "$interop_hash" == "$sve2_reference_hash" ]] || {
+        printf 'SVE bytes from the 16-byte run did not interoperate with SVE2 at 256 bytes.\n' >&2
+        exit 1
+    }
+    if rg -q '\[  SKIPPED \]' "$log"; then
+        printf 'SVE-to-SVE2 cross-vector-length validation skipped a test.\n' >&2
+        exit 1
+    fi
+    printf 'Cross-backend SVE pack (16-byte VL) -> SVE2 unpack (256-byte VL) passed.\n'
+
+    log="$cache_dir/sve2-pack-to-sve-unpack-a64fx.txt"
+    if PERNIX_SVE_INTEROP_FILE="$sve2_artifact" PERNIX_SVE_INTEROP_MODE=read PERNIX_QEMU_CPU=a64fx \
+        "$script_dir/aarch64-qemu-wrapper.sh" "$test_binary" \
+        --gtest_filter='Arm64SveStageTest.ReportsTheExecutingThreadsVectorLength:Arm64SveStageTest.CrossVectorLengthArtifactsMatchAndDecode' >"$log" 2>&1; then
+        cat "$log"
+    else
+        cat "$log" >&2
+        exit 1
+    fi
+    actual=$(sed -n 's/^SVE_ACTUAL_VL_BYTES=//p' "$log" | tail -n 1)
+    interop_hash=$(sed -n 's/^SVE_INTEROP_HASH=//p' "$log" | tail -n 1)
+    [[ -n "$actual" && "$actual" != 16 && "$interop_hash" == "$sve2_reference_hash" ]] || {
+        printf 'SVE2 bytes from the 16-byte run did not interoperate with SVE at %s bytes.\n' "${actual:-missing}" >&2
+        exit 1
+    }
+    if rg -q '\[  SKIPPED \]' "$log"; then
+        printf 'SVE2-to-SVE cross-vector-length validation skipped a test.\n' >&2
+        exit 1
+    fi
+    printf 'Cross-backend SVE2 pack (16-byte VL) -> SVE unpack (%s-byte VL) passed.\n' "$actual"
+
+    log="$sve2_cache_dir/a64fx-sve-only.txt"
+    if PERNIX_QEMU_CPU=a64fx "$script_dir/aarch64-qemu-wrapper.sh" "$test_binary" \
+        --gtest_filter='Arm64Sve2DispatchTest.UnsupportedSVE2OperationsAreRejectedWithoutWritingOutput' >"$log" 2>&1; then
+        cat "$log"
+    else
+        cat "$log" >&2
+        exit 1
+    fi
+    if rg -q '\[  SKIPPED \]' "$log"; then
+        printf 'The a64fx profile unexpectedly executed or skipped the SVE2 rejection test.\n' >&2
+        exit 1
+    fi
+else
+    printf 'SVE2 stages are not compiled in %s; skipping the SVE2 vector-length matrix.\n' "$test_binary"
+fi
+
 log="$cache_dir/cortex-a72-no-sve.txt"
 if PERNIX_QEMU_CPU=cortex-a72 "$script_dir/aarch64-qemu-wrapper.sh" "$test_binary" \
-    --gtest_filter='Arm64SveDispatchTest.UnsupportedSVEOperationsAreRejectedWithoutWritingOutput' >"$log" 2>&1; then
+    --gtest_filter='Arm64SveDispatchTest.UnsupportedSVEOperationsAreRejectedWithoutWritingOutput:Arm64Sve2DispatchTest.UnsupportedSVE2OperationsAreRejectedWithoutWritingOutput' >"$log" 2>&1; then
     cat "$log"
 else
     cat "$log" >&2

@@ -3,6 +3,7 @@
 
 #include <pernix/detail/cpu_features.hpp>
 #include <pernix/backend/sve.hpp>
+#include <pernix/backend/sve2.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -43,6 +44,7 @@ struct HostMetadata {
     std::string operating_system       = "unavailable";
     std::string runtime_cpu_features   = "none";
     std::string sve_vector_lengths_bytes = "unavailable";
+    std::string sve2_vector_lengths_bytes = "unavailable";
     std::string cache_sizes            = "unavailable";
     std::string frequency_governor     = "unavailable";
     std::string physical_cores         = "unavailable";
@@ -224,6 +226,34 @@ inline HostMetadata collect_host_metadata() {
     } else {
         metadata.sve_vector_lengths_bytes = "SVE-unavailable";
     }
+
+    if (features.sve && features.sve2) {
+#if defined(PERNIX_BUILD_ARM64_SVE2_STAGES)
+        if (pernix::internal::dispatch_registry::stage_backend_available(
+                pernix::internal::dispatch_registry::StageBackend::Arm64Sve2)) {
+            std::set<std::size_t> observed_lengths;
+            observed_lengths.insert(pernix::internal::sve2_stage::current_vector_bytes());
+#if defined(PERNIX_BENCHMARK_OPENMP)
+#pragma omp parallel
+            {
+                const std::size_t bytes = pernix::internal::sve2_stage::current_vector_bytes();
+#pragma omp critical(pernix_sve2_vl_metadata)
+                observed_lengths.insert(bytes);
+            }
+#endif
+            std::vector<std::string> lengths;
+            lengths.reserve(observed_lengths.size());
+            for (const std::size_t bytes : observed_lengths) lengths.push_back(std::to_string(bytes));
+            metadata.sve2_vector_lengths_bytes = join_strings(lengths, ",");
+        } else {
+            metadata.sve2_vector_lengths_bytes = "runtime-unavailable";
+        }
+#else
+        metadata.sve2_vector_lengths_bytes = "runtime-available-stage-not-compiled";
+#endif
+    } else {
+        metadata.sve2_vector_lengths_bytes = "SVE2-unavailable";
+    }
     return metadata;
 }
 
@@ -260,6 +290,7 @@ inline void add_benchmark_metadata(const std::uint64_t seed, const validation::D
     add_context("main_thread_affinity", host.affinity);
     add_context("runtime_cpu_features", host.runtime_cpu_features);
     add_context("sve_vector_lengths_bytes", host.sve_vector_lengths_bytes);
+    add_context("sve2_vector_lengths_bytes", host.sve2_vector_lengths_bytes);
     add_context("physical_core_count", host.physical_cores);
     add_context("numa_nodes", host.numa_nodes);
     add_context("cache_sizes", host.cache_sizes);

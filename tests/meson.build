@@ -39,6 +39,7 @@ compiled_tests = executable(
     'avx512f_stage_tests.cpp',
     'arm64_neon_stage_tests.cpp',
     'arm64_sve_stage_tests.cpp',
+    'arm64_sve2_stage_tests.cpp',
     'avx2_packing_tests.cpp',
     'avx512vbmi_packing_tests.cpp',
   ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
@@ -50,6 +51,16 @@ compiled_tests = executable(
 compiled_test_timeout = host_arch in ['aarch64', 'arm64'] ? 900 : 180
 test('pernix-compiled-tests', compiled_tests, protocol: 'gtest', suite: ['unit', 'codec', 'backend', 'matrix', 'cpp-api'],
   timeout: compiled_test_timeout)
+
+if 'arm64-sve2-stages' in compiled_backends
+  sve2_probe = executable(
+    'pernix-sve2-probe',
+    files('../validation/arm64_sve2_probe.cpp'),
+    include_directories: include_directories('../include'),
+    cpp_args: ['-march=armv8-a+sve2', '-msve-vector-bits=scalable', '-fno-lto'],
+    install: false,
+  )
+endif
 
 header_only_tests = executable(
   'pernix-header-only-tests',

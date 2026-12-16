@@ -43,7 +43,7 @@ public:
                 output_.subspan(groups_ * Bits, tail_bytes));
         }
         const std::size_t rounded_bytes = ((groups_ * 8U + tail_values_) * Bits + 7U) / 8U;
-        for (std::size_t byte = rounded_bytes; byte < output_.size(); ++byte) output_[byte] = u8{0};
+        bit_tail::zero_padding(output_, rounded_bytes);
     }
 
 private:

@@ -7,6 +7,18 @@
 #include <span>
 
 namespace pernix::internal::x86_fusion::bit_tail {
+inline void zero_padding(const std::span<u8> output, const std::size_t written) noexcept {
+    if (written >= output.size()) return;
+    const std::size_t padding = output.size() - written;
+    if (padding > 3U) {
+        for (std::size_t byte = written; byte < output.size(); ++byte) output[byte] = u8{0};
+        return;
+    }
+    output[written] = u8{0};
+    if (padding >= 2U) output[written + 1U] = u8{0};
+    if (padding >= 3U) output[written + 2U] = u8{0};
+}
+
 template <unsigned Bits, typename IntegerT>
 inline void pack_signed_values(const std::span<const IntegerT> values, const std::span<u8> output) noexcept {
     u64 bit_buffer = 0;

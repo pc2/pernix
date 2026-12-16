@@ -21,29 +21,34 @@ if meson.is_cross_build()
   test_driver_args += cpp_compiler.get_supported_arguments(['-O0'])
 endif
 
+compiled_test_sources = files(
+  'deterministic_correctness_tests.cpp',
+  'fallback_tests.cpp',
+  'pack_tables_tests.cpp',
+  'simd_tests.cpp',
+  'unpack_tables_tests.cpp',
+  'codec_matrix_tests.cpp',
+  'direct_backend_tests.cpp',
+  'scalar_patterns_tests.cpp',
+  'execution_tests.cpp',
+  'execution_codec_tests.cpp',
+  'bmi2_stage_tests.cpp',
+  'avx2_stage_tests.cpp',
+  'avx512f_stage_tests.cpp',
+  'arm64_neon_stage_tests.cpp',
+  'arm64_sve_stage_tests.cpp',
+  'arm64_sve2_stage_tests.cpp',
+  'avx2_packing_tests.cpp',
+  'avx512vbmi_packing_tests.cpp',
+  'x86_fusion_tests.cpp',
+)
+if host_arch in ['aarch64', 'arm64']
+  compiled_test_sources += files('arm64_fusion_tests.cpp')
+endif
+
 compiled_tests = executable(
   'pernix-tests',
-  files(
-    'deterministic_correctness_tests.cpp',
-    'fallback_tests.cpp',
-    'pack_tables_tests.cpp',
-    'simd_tests.cpp',
-    'unpack_tables_tests.cpp',
-    'codec_matrix_tests.cpp',
-    'direct_backend_tests.cpp',
-    'scalar_patterns_tests.cpp',
-    'execution_tests.cpp',
-    'execution_codec_tests.cpp',
-    'bmi2_stage_tests.cpp',
-    'avx2_stage_tests.cpp',
-    'avx512f_stage_tests.cpp',
-    'arm64_neon_stage_tests.cpp',
-    'arm64_sve_stage_tests.cpp',
-    'arm64_sve2_stage_tests.cpp',
-    'avx2_packing_tests.cpp',
-    'avx512vbmi_packing_tests.cpp',
-    'x86_fusion_tests.cpp',
-  ) + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
+  compiled_test_sources + (not get_option('benchmarks').disabled() ? files('benchmark_framework_tests.cpp') : []),
   include_directories: test_include,
   dependencies: [pernix_dep, gtest_dep, validation_dep],
   cpp_args: test_driver_args,

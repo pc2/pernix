@@ -768,7 +768,8 @@ inline void register_stage_benchmarks(RegistryReport& report, const Options& opt
     const std::size_t type_count = options.both_float_types ? 2U : 1U;
 
     for (const auto backend : {FusionBackend::X86Avx2Avx2, FusionBackend::X86Avx2Bmi2,
-                               FusionBackend::X86Avx512FVbmi}) {
+                               FusionBackend::X86Avx512FVbmi, FusionBackend::Arm64NeonNeon,
+                               FusionBackend::Arm64SveSve, FusionBackend::Arm64SveSve2}) {
         const auto* fusion = find_fusion_backend(backend);
         if (fusion == nullptr || !fusion->compiled) {
             report.not_compiled.emplace_back(fusion == nullptr ? "x86-fusion" : std::string(fusion->name));

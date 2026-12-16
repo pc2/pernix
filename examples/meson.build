@@ -53,6 +53,16 @@ if 'arm64-sve2-stages' in compiled_backends
   test('pernix-example-sve2-stages', sve2_stages_example, suite: 'examples')
 endif
 
+if 'arm64-neon-fusion' in compiled_backends or 'arm64-sve-fusion' in compiled_backends
+  arm64_fusion_example = executable(
+    'pernix_example_arm64_fusion',
+    files('cpp/arm64_fusion.cpp'),
+    dependencies: pernix_dep,
+    install: false,
+  )
+  test('pernix-example-arm64-fusion', arm64_fusion_example, suite: 'examples')
+endif
+
 if fortran_enabled
   fortran_example = executable(
     'pernix_example_fortran',

@@ -196,6 +196,19 @@ jobs:
           rg -Fq 'cpu/arm64-sve+arm64-sve2/compress/' build-aarch64-qemu/sve2-benchmark-smoke.json
           rg -Fq 'cpu/arm64-sve2+arm64-sve/decompress/' build-aarch64-qemu/sve2-benchmark-smoke.json
 
+      - name: Verify ARM fused pipeline benchmark registration and strategy metadata
+        run: |
+          OMP_NUM_THREADS=2 PERNIX_QEMU_CPU=max,sve-default-vector-length=48 scripts/aarch64-qemu-wrapper.sh \
+            build-aarch64-qemu/benchmarks/pernix-bench \
+            --pernix-suite=full --pernix-bits=12 --pernix-blocks=64 --pernix-sizes=single \
+            --pernix-threads=2 --pernix-openmp-single=true \
+            --benchmark_filter='^cpu/(arm64-neon[+]arm64-neon|arm64-sve[+]arm64-sve|arm64-sve[+]arm64-sve2)/(compress|decompress)/.*pipeline:register-fused.*' \
+            --benchmark_min_time=0.001s --benchmark_repetitions=1 \
+            --benchmark_out=build-aarch64-qemu/arm-fusion-benchmark-smoke.json \
+            --benchmark_out_format=json > build-aarch64-qemu/arm-fusion-benchmark-smoke.txt 2>&1
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); b=[x for x in d["benchmarks"] if x.get("run_type")=="iteration" and "pipeline:register-fused" in x["name"]]; names=[x["name"] for x in b]; assert b; assert all(not x.get("error_occurred") and not x.get("skipped") for x in b); assert all(x.get("pipeline_actual_strategy")==1 and x.get("pipeline_fallback_reason")==0 for x in b); assert all(k in d["context"] for k in ("sve_vector_lengths_bytes","sve2_vector_lengths_bytes")); assert d["context"]["sve_vector_lengths_bytes"]=="48" and d["context"]["sve2_vector_lengths_bytes"]=="48"; assert any("arm64-neon+arm64-neon/compress/" in n for n in names); assert any("arm64-sve+arm64-sve/compress/" in n for n in names); assert any("arm64-sve+arm64-sve2/decompress/" in n for n in names)' \
+            build-aarch64-qemu/arm-fusion-benchmark-smoke.json
+
       - name: Verify NEON-disabled Scalar build
         run: |
           meson setup build-aarch64-scalar --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \

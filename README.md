@@ -654,6 +654,37 @@ execution. AVX2 fusion requires AVX2 and OS XMM/YMM state support; AVX2/BMI2 fus
 fusion requires AVX-512F, AVX-512BW, AVX-512VBMI, and OS XMM/YMM/opmask/ZMM state support. It does not require
 AVX-512DQ or AVX-512VL. These internal kernels do not expose vector register types in the public API.
 
+AArch64 builds with the corresponding options also provide NEON/NEON, SVE/SVE, and SVE/SVE2 fused compression and
+their reverse decompression pairs. NEON fusion uses baseline ARMv8-A Advanced SIMD. Baseline SVE fusion is compiled
+for scalable SVE and does not require SVE2; SVE/SVE2 reuses its SVE numerical processing and adds the SVE2 integer
+packing or unpacking operations. The scalable kernels query lane counts in the executing thread and support every
+architectural vector length from 16 to 256 bytes. All three pairs cover widths 1–32, the five block sizes, float32 and
+float64, and signed or unsigned decompression. Custom stage policies continue through generic staged execution.
+
+The compiled example [`examples/cpp/arm64_fusion.cpp`](examples/cpp/arm64_fusion.cpp) runs the available ARM fused pair
+for both floating-point types and checks its compressed bytes and decoded values against the generic staged pipeline.
+Build it with the matching ARM backend options, then run it on compatible hardware or through the QEMU wrapper. The
+extended `scripts/run-aarch64-sve-vl-matrix.sh` runs the fused correctness matrix at all 16 vector lengths, verifies
+cross-length serialized bytes and decoding, checks thread-local vector lengths where supported, and exercises the
+NEON-only and SVE-only CPU profiles. Its QEMU runs establish correctness and instruction availability only; native ARM
+performance must be measured on ARM hardware.
+
+For a complete cross-build with all three fused pairs and their benchmark registrations:
+
+```bash
+meson setup build-arm64-fusion --cross-file cross/aarch64-linux-gnu.ini --buildtype=release \
+  -Darm64=enabled -Darm64_neon=enabled -Darm64_sve=enabled -Darm64_sve2=enabled \
+  -Dtests=enabled -Dexamples=true -Dbenchmarks=enabled -Dopenmp=enabled
+meson compile -C build-arm64-fusion -j 2
+PERNIX_QEMU_CPU=max,sve-default-vector-length=48 \
+  scripts/aarch64-qemu-wrapper.sh build-arm64-fusion/examples/pernix_example_arm64_fusion
+scripts/run-aarch64-sve-vl-matrix.sh build-arm64-fusion
+```
+
+The fused benchmark names use `cpu/arm64-neon+arm64-neon/`, `cpu/arm64-sve+arm64-sve/`, and
+`cpu/arm64-sve+arm64-sve2/`; filter for the complete compression and decompression operations with
+`--benchmark_filter='^cpu/(arm64-neon[+]arm64-neon|arm64-sve[+]arm64-sve|arm64-sve[+]arm64-sve2)/(compress|decompress)/.*'`.
+
 ```cpp
 #include <pernix/pernix.hpp>
 
@@ -703,6 +734,13 @@ status codes. The initiating thread's rounding mode is applied to workers and ea
 restored. Floating-point exception flags are not collected across the team; flags raised by work executed on the caller's
 own OpenMP thread may remain set in the caller. Independent callers may share a configured dispatcher when they use
 disjoint buffers and do not destroy or move it during calls.
+
+Built-in staged batch pipelines validate backend availability once per request and reuse bounded intermediate storage
+within each worker's contiguous block range. Custom policies still receive the same per-block stage calls and keep the
+generic staged semantics. Fused batch kernels also receive contiguous block ranges, while each compressed block keeps
+its independent byte boundary. `Report::actual_threads` and `PipelineReport::execution.actual_threads` contain the
+team size observed by that call; automatic policy requests can fall back to sequential execution below the configured
+minimum work size.
 
 Compiled-library consumers use `pernix.pc`; static consumers should use `pkg-config --static`. A sequential header-only
 consumer uses `pernix-header-only.pc`. Explicit OpenMP header-only consumption uses `pernix-header-only-openmp.pc`, or

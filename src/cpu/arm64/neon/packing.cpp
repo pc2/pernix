@@ -1,4 +1,5 @@
 #include <pernix/backend/neon.hpp>
+#include "register_primitives.hpp"
 
 #include <arm_neon.h>
 
@@ -56,7 +57,7 @@ void pack_impl(const std::span<const IntegerT> input, const std::span<u8> output
             }
             const uint32x4_t values = vld1q_u32(lanes.data());
             const int32x4_t shift_vector = vld1q_s32(shifts.data());
-            packed = vorrq_u32(packed, vshlq_u32(values, shift_vector));
+            packed = neon_register::accumulate_packed_fields(packed, values, shift_vector);
         }
         vst1q_u8(output.data() + word_base * sizeof(u32), vreinterpretq_u8_u32(packed));
     }

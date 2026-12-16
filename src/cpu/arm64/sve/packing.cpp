@@ -1,5 +1,6 @@
 #include <pernix/backend/sve.hpp>
 #include <pernix/detail/integer_representation.hpp>
+#include "register_primitives.hpp"
 
 #include <arm_sve.h>
 
@@ -29,20 +30,7 @@ svuint32_t add_pack_term(const svbool_t pg, const svuint32_t first_index, const 
         source = svld1_gather_u32index_u32(valid_source, input, source_index);
     }
     source = svsel_u32(valid_source, source, svdup_n_u32(0));
-    source = svand_n_u32_x(pg, source, detail::bit_mask<Bits>());
-
-    if constexpr (Term == 0) {
-        const svuint32_t contribution = svlsr_u32_x(pg, source, bit_offset);
-        return svorr_u32_x(pg, accumulated, contribution);
-    } else {
-        constexpr u32 kBitStart = Term * Bits;
-        const svuint32_t shift = svsub_u32_x(pg, svdup_n_u32(kBitStart), bit_offset);
-        const svbool_t contributes = svcmplt_n_u32(pg, shift, 32U);
-        const svuint32_t safe_shift = svsel_u32(contributes, shift, svdup_n_u32(0));
-        svuint32_t contribution = svlsl_u32_x(pg, source, safe_shift);
-        contribution = svsel_u32(contributes, contribution, svdup_n_u32(0));
-        return svorr_u32_x(pg, accumulated, contribution);
-    }
+    return sve_register::accumulate_pack_term_u32<Bits, Term>(pg, source, bit_offset, accumulated);
 }
 
 template <unsigned Bits, typename IntegerT, std::size_t... Terms>

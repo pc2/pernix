@@ -236,6 +236,9 @@ enum class FusionBackend : u8 {
     X86Avx2Avx2,
     X86Avx2Bmi2,
     X86Avx512FVbmi,
+    Arm64NeonNeon,
+    Arm64SveSve,
+    Arm64SveSve2,
 };
 
 using FusionCompressF32 = pernix_status (*)(u8, u32, const f32*, f32, u8*, u32) noexcept;

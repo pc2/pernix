@@ -1,5 +1,7 @@
 #include <pernix/backend/sve2.hpp>
 #include <pernix/detail/integer_representation.hpp>
+#include "register_primitives.hpp"
+#include "../sve/register_primitives.hpp"
 
 #include <arm_sve.h>
 
@@ -26,19 +28,7 @@ svuint32_t add_pack_term(const svbool_t pg, const svuint32_t first_index, const 
         source = svld1_gather_u32index_u32(valid_source, input, source_index);
     }
     source = svsel_u32(valid_source, source, svdup_n_u32(0));
-    source = svand_n_u32_x(pg, source, detail::bit_mask<Bits>());
-
-    if constexpr (Term == 0) {
-        return svorr_u32_x(pg, accumulated, svlsr_u32_x(pg, source, bit_offset));
-    } else {
-        constexpr u32 kBitStart = Term * Bits;
-        const svuint32_t shift = svsub_u32_x(pg, svdup_n_u32(kBitStart), bit_offset);
-        const svbool_t contributes = svcmplt_n_u32(pg, shift, 32U);
-        const svuint32_t safe_shift = svsel_u32(contributes, shift, svdup_n_u32(0));
-        svuint32_t contribution = svlsl_u32_x(pg, source, safe_shift);
-        contribution = svsel_u32(contributes, contribution, svdup_n_u32(0));
-        return svorr_u32_x(pg, accumulated, contribution);
-    }
+    return sve_register::accumulate_pack_term_u32<Bits, Term>(pg, source, bit_offset, accumulated);
 }
 
 template <unsigned Bits, typename IntegerT, std::size_t... Terms>
@@ -47,13 +37,6 @@ svuint32_t pack_word_lanes(const svbool_t pg, const svuint32_t first_index, cons
     svuint32_t result = svdup_n_u32(0);
     ((result = add_pack_term<Bits, static_cast<unsigned>(Terms)>(pg, first_index, bit_offset, input, input_count, result)), ...);
     return result;
-}
-
-svuint8_t narrow_exact_byte(const svuint32_t values) noexcept {
-    const svuint16_t even_halfwords = svqxtnb_u32(values);
-    const svuint16_t compact_halfwords = svuzp1_u16(even_halfwords, even_halfwords);
-    const svuint8_t even_bytes = svqxtnb_u16(compact_halfwords);
-    return svuzp1_u8(even_bytes, even_bytes);
 }
 
 template <unsigned Bits, typename IntegerT>
@@ -81,8 +64,10 @@ void pack_impl(const std::span<const IntegerT> input, const std::span<u8> output
         const svuint32_t byte1 = svand_n_u32_x(pg_words, svlsr_n_u32_x(pg_words, packed, 8U), 0xffU);
         const svuint32_t byte2 = svand_n_u32_x(pg_words, svlsr_n_u32_x(pg_words, packed, 16U), 0xffU);
         const svuint32_t byte3 = svand_n_u32_x(pg_words, svlsr_n_u32_x(pg_words, packed, 24U), 0xffU);
-        const svuint8x4_t packed_bytes = svcreate4_u8(narrow_exact_byte(byte0), narrow_exact_byte(byte1),
-                                                      narrow_exact_byte(byte2), narrow_exact_byte(byte3));
+        const svuint8x4_t packed_bytes = svcreate4_u8(sve2_register::narrow_exact_byte(byte0),
+                                                      sve2_register::narrow_exact_byte(byte1),
+                                                      sve2_register::narrow_exact_byte(byte2),
+                                                      sve2_register::narrow_exact_byte(byte3));
         const std::size_t remaining = word_count - word;
         const std::size_t active_words = remaining < lanes ? remaining : lanes;
         const svbool_t pg_store = svwhilelt_b8_u64(0, static_cast<std::uint64_t>(active_words));

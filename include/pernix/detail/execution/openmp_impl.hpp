@@ -42,7 +42,7 @@ inline int openmp_run_impl(const OpenMP policy, const std::uint64_t units, const
     {
         const auto size = static_cast<std::uint64_t>(omp_get_num_threads());
         const auto index = static_cast<std::uint64_t>(omp_get_thread_num());
-#pragma omp single
+#pragma omp master
         actual = static_cast<unsigned>(size);
         const auto range = pernix::detail::execution::partition(units, size, index);
         const int old_rounding = std::fegetround();

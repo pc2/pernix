@@ -169,6 +169,15 @@ consteval internal::dispatch_registry::FusionBackend compression_fusion_backend(
     } else if constexpr (std::is_same_v<QuantBackendTag, backend::AVX512F> &&
                          std::is_same_v<PackBackendTag, backend::AVX512VBMI>) {
         return FusionBackend::X86Avx512FVbmi;
+    } else if constexpr (std::is_same_v<QuantBackendTag, backend::NEON> &&
+                         std::is_same_v<PackBackendTag, backend::NEON>) {
+        return FusionBackend::Arm64NeonNeon;
+    } else if constexpr (std::is_same_v<QuantBackendTag, backend::SVE> &&
+                         std::is_same_v<PackBackendTag, backend::SVE>) {
+        return FusionBackend::Arm64SveSve;
+    } else if constexpr (std::is_same_v<QuantBackendTag, backend::SVE> &&
+                         std::is_same_v<PackBackendTag, backend::SVE2>) {
+        return FusionBackend::Arm64SveSve2;
     } else {
         return FusionBackend::None;
     }
@@ -184,6 +193,15 @@ consteval internal::dispatch_registry::FusionBackend decompression_fusion_backen
     } else if constexpr (std::is_same_v<UnpackBackendTag, backend::AVX512VBMI> &&
                          std::is_same_v<DequantBackendTag, backend::AVX512F>) {
         return FusionBackend::X86Avx512FVbmi;
+    } else if constexpr (std::is_same_v<UnpackBackendTag, backend::NEON> &&
+                         std::is_same_v<DequantBackendTag, backend::NEON>) {
+        return FusionBackend::Arm64NeonNeon;
+    } else if constexpr (std::is_same_v<UnpackBackendTag, backend::SVE> &&
+                         std::is_same_v<DequantBackendTag, backend::SVE>) {
+        return FusionBackend::Arm64SveSve;
+    } else if constexpr (std::is_same_v<UnpackBackendTag, backend::SVE2> &&
+                         std::is_same_v<DequantBackendTag, backend::SVE>) {
+        return FusionBackend::Arm64SveSve2;
     } else {
         return FusionBackend::None;
     }
@@ -354,6 +372,36 @@ class StagedCompressor {
     static_assert(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>, "PERNIX supports f32 and f64 values");
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
 
+    static pernix_status compress_range(const std::span<const FloatT> input, const FloatT inverse_scale,
+                                        const std::span<u8> output, const u32 blocks) {
+        alignas(64) std::array<detail::SignedQuantizedValue, Layout::values> quantized{};
+        for (u32 block = 0; block < blocks; ++block) {
+            const usize value_offset = static_cast<usize>(block) * Layout::values;
+            const usize byte_offset = static_cast<usize>(block) * Layout::bytes;
+            const auto source = input.subspan(value_offset, Layout::values);
+            const auto destination = output.subspan(byte_offset, Layout::bytes);
+
+            if constexpr (std::is_same_v<QuantizePolicy, ScalarQuantizationPolicy>) {
+                detail::backend_implementation<QuantBackendTag>::template quantize_unchecked<Bits>(
+                    source, inverse_scale, std::span<detail::SignedQuantizedValue>(quantized));
+            } else {
+                const auto status = detail::run_policy_stage<QuantizePolicy, Bits, BlockBytes, QuantBackendTag>(
+                    source, inverse_scale, std::span<detail::SignedQuantizedValue>(quantized));
+                if (status != PERNIX_STATUS_OK) return status;
+            }
+
+            if constexpr (std::is_same_v<PackPolicy, ScalarPackingPolicy>) {
+                detail::backend_implementation<PackBackendTag>::template pack_unchecked<Bits, BlockBytes>(
+                    std::span<const detail::SignedQuantizedValue>(quantized), destination);
+            } else {
+                const auto status = detail::run_policy_stage<PackPolicy, Bits, BlockBytes, PackBackendTag>(
+                    std::span<const detail::SignedQuantizedValue>(quantized), destination);
+                if (status != PERNIX_STATUS_OK) return status;
+            }
+        }
+        return PERNIX_STATUS_OK;
+    }
+
 public:
     using quantization_backend_type = QuantBackendTag;
     using packing_backend_type      = PackBackendTag;
@@ -381,22 +429,7 @@ public:
         if (!detail::backend_available<QuantBackendTag>() || !detail::backend_available<PackBackendTag>())
             return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
 
-        alignas(64) std::array<detail::SignedQuantizedValue, Layout::values> quantized{};
-        for (u32 block = 0; block < blocks; ++block) {
-            const usize value_offset = static_cast<usize>(block) * Layout::values;
-            const usize byte_offset  = static_cast<usize>(block) * Layout::bytes;
-            const auto quantize_status = detail::run_policy_stage<QuantizePolicy, Bits, BlockBytes, QuantBackendTag>(
-                input.subspan(value_offset, Layout::values), inverse_scale, std::span<detail::SignedQuantizedValue>(quantized));
-            if (quantize_status != PERNIX_STATUS_OK) {
-                return quantize_status;
-            }
-            const auto pack_status = detail::run_policy_stage<PackPolicy, Bits, BlockBytes, PackBackendTag>(
-                std::span<const detail::SignedQuantizedValue>(quantized), output.subspan(byte_offset, Layout::bytes));
-            if (pack_status != PERNIX_STATUS_OK) {
-                return pack_status;
-            }
-        }
-        return PERNIX_STATUS_OK;
+        return compress_range(input, inverse_scale, output, blocks);
     }
 
     template <execution::PolicyType Policy>
@@ -418,8 +451,9 @@ public:
                 return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         }
         return execution::execute_ranges(policy, blocks, Layout::values * sizeof(FloatT), [&](const execution::Range range) {
-            return compress_blocks(input.subspan(range.first * Layout::values, range.count * Layout::values), inverse_scale,
-                                   output.subspan(range.first * Layout::bytes, range.count * Layout::bytes), static_cast<u32>(range.count));
+            return compress_range(input.subspan(range.first * Layout::values, range.count * Layout::values), inverse_scale,
+                                  output.subspan(range.first * Layout::bytes, range.count * Layout::bytes),
+                                  static_cast<u32>(range.count));
         }, report);
     }
 };
@@ -431,6 +465,46 @@ class StagedDecompressor {
     static_assert(detail::is_valid_block_size(static_cast<u32>(BlockBytes)), "unsupported PERNIX block size");
     static_assert(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>, "PERNIX supports f32 and f64 values");
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
+
+    static pernix_status decompress_range(const std::span<const u8> input, const FloatT scale,
+                                           const std::span<FloatT> output, const u32 blocks,
+                                           const bool sign_values) {
+        alignas(64) std::array<detail::RawPackedValue, Layout::values> unpacked{};
+        alignas(64) std::array<detail::SignedQuantizedValue, Layout::values> signed_values;
+
+        for (u32 block = 0; block < blocks; ++block) {
+            const usize value_offset = static_cast<usize>(block) * Layout::values;
+            const usize byte_offset = static_cast<usize>(block) * Layout::bytes;
+            const auto source = input.subspan(byte_offset, Layout::bytes);
+            const auto destination = output.subspan(value_offset, Layout::values);
+
+            if constexpr (std::is_same_v<UnpackPolicy, ScalarUnpackingPolicy>) {
+                detail::backend_implementation<UnpackBackendTag>::template unpack_unchecked<Bits, BlockBytes>(
+                    source, std::span<detail::RawPackedValue>(unpacked));
+            } else {
+                const auto status = detail::run_policy_stage<UnpackPolicy, Bits, BlockBytes, UnpackBackendTag>(
+                    source, std::span<detail::RawPackedValue>(unpacked));
+                if (status != PERNIX_STATUS_OK) return status;
+            }
+
+            if constexpr (std::is_same_v<DequantizePolicy, ScalarDequantizationPolicy>) {
+                if (sign_values) {
+                    for (usize index = 0; index < Layout::values; ++index)
+                        signed_values[index] = detail::sign_extend<Bits>(unpacked[index]);
+                    detail::backend_implementation<DequantBackendTag>::template dequantize_unchecked<Bits>(
+                        std::span<const detail::SignedQuantizedValue>(signed_values), scale, destination);
+                } else {
+                    detail::backend_implementation<DequantBackendTag>::template dequantize_unchecked<Bits>(
+                        std::span<const detail::RawPackedValue>(unpacked), scale, destination);
+                }
+            } else {
+                const auto status = detail::run_policy_stage<DequantizePolicy, Bits, BlockBytes, DequantBackendTag>(
+                    std::span<const detail::RawPackedValue>(unpacked), scale, destination, sign_values);
+                if (status != PERNIX_STATUS_OK) return status;
+            }
+        }
+        return PERNIX_STATUS_OK;
+    }
 
 public:
     using unpacking_backend_type     = UnpackBackendTag;
@@ -460,22 +534,7 @@ public:
         if (!detail::backend_available<UnpackBackendTag>() || !detail::backend_available<DequantBackendTag>())
             return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
 
-        alignas(64) std::array<detail::RawPackedValue, Layout::values> unpacked{};
-        for (u32 block = 0; block < blocks; ++block) {
-            const usize value_offset = static_cast<usize>(block) * Layout::values;
-            const usize byte_offset  = static_cast<usize>(block) * Layout::bytes;
-            const auto unpack_status = detail::run_policy_stage<UnpackPolicy, Bits, BlockBytes, UnpackBackendTag>(
-                input.subspan(byte_offset, Layout::bytes), std::span<detail::RawPackedValue>(unpacked));
-            if (unpack_status != PERNIX_STATUS_OK) {
-                return unpack_status;
-            }
-            const auto dequantize_status = detail::run_policy_stage<DequantizePolicy, Bits, BlockBytes, DequantBackendTag>(
-                std::span<const detail::RawPackedValue>(unpacked), scale, output.subspan(value_offset, Layout::values), sign_values);
-            if (dequantize_status != PERNIX_STATUS_OK) {
-                return dequantize_status;
-            }
-        }
-        return PERNIX_STATUS_OK;
+        return decompress_range(input, scale, output, blocks, sign_values);
     }
 
     template <execution::PolicyType Policy>
@@ -497,9 +556,9 @@ public:
                 return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
         }
         return execution::execute_ranges(policy, blocks, Layout::values * sizeof(FloatT), [&](const execution::Range range) {
-            return decompress_blocks(input.subspan(range.first * Layout::bytes, range.count * Layout::bytes), scale,
-                                     output.subspan(range.first * Layout::values, range.count * Layout::values),
-                                     static_cast<u32>(range.count), sign_values);
+            return decompress_range(input.subspan(range.first * Layout::bytes, range.count * Layout::bytes), scale,
+                                    output.subspan(range.first * Layout::values, range.count * Layout::values),
+                                    static_cast<u32>(range.count), sign_values);
         }, report);
     }
 };

@@ -54,6 +54,21 @@ if neon_option.enabled() or (neon_option.auto() and arm_enabled)
     backend_targets += [neon_stage_target]
     backend_definitions += ['-DPERNIX_BUILD_ARM64_NEON_STAGES=1']
     compiled_backends += ['arm64-neon-stages']
+
+    neon_fusion_target = static_library(
+      '_pernix_arm64_neon_fusion',
+      files('neon/fusion.cpp'),
+      include_directories: project_include,
+      cpp_args: common_cpp_args + [
+        '-DPERNIX_BUILD_ARM64_NEON_FUSION_OBJECT=1', '-march=armv8-a+simd',
+        '-ffp-contract=off', '-frounding-math', '-fno-lto',
+      ],
+      pic: true,
+      install: false,
+    )
+    backend_targets += [neon_fusion_target]
+    backend_definitions += ['-DPERNIX_BUILD_ARM64_NEON_FUSION=1']
+    compiled_backends += ['arm64-neon-fusion']
   endif
 else
   backend_definitions += ['-DPERNIX_DISABLE_ARM64_NEON=1']
@@ -91,6 +106,22 @@ if sve_enabled
   backend_targets += [sve_stage_target]
   backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE_STAGES=1']
   compiled_backends += ['arm64-sve-stages']
+
+  sve_fusion_cpp_args = common_cpp_args + [
+    '-DPERNIX_BUILD_ARM64_SVE_FUSION_OBJECT=1', '-march=armv8-a+sve',
+    '-msve-vector-bits=scalable', '-ffp-contract=off', '-frounding-math', '-fno-lto',
+  ] + sve_autovectorization_flags
+  sve_fusion_target = static_library(
+    '_pernix_arm64_sve_fusion',
+    files('sve/fusion.cpp'),
+    include_directories: project_include,
+    cpp_args: sve_fusion_cpp_args,
+    pic: true,
+    install: false,
+  )
+  backend_targets += [sve_fusion_target]
+  backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE_FUSION=1']
+  compiled_backends += ['arm64-sve-fusion']
 else
   backend_definitions += ['-DPERNIX_DISABLE_ARM64_SVE=1']
 endif
@@ -142,6 +173,26 @@ if sve2_enabled
   backend_targets += [sve2_stage_target]
   backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE2_STAGES=1']
   compiled_backends += ['arm64-sve2-stages']
+
+  if sve_enabled
+    sve_sve2_fusion_cpp_args = common_cpp_args + [
+      '-DPERNIX_BUILD_ARM64_SVE_SVE2_FUSION_OBJECT=1', sve2_stage_flag,
+      '-msve-vector-bits=scalable', '-ffp-contract=off', '-frounding-math', '-fno-lto',
+    ] + sve2_stage_autovectorization_flags
+    sve_sve2_fusion_target = static_library(
+      '_pernix_arm64_sve_sve2_fusion',
+      files('sve/fusion.cpp'),
+      include_directories: project_include,
+      cpp_args: sve_sve2_fusion_cpp_args,
+      pic: true,
+      install: false,
+    )
+    backend_targets += [sve_sve2_fusion_target]
+    backend_definitions += ['-DPERNIX_BUILD_ARM64_SVE_SVE2_FUSION=1']
+    compiled_backends += ['arm64-sve-sve2-fusion']
+  else
+    backend_definitions += ['-DPERNIX_DISABLE_ARM64_SVE_SVE2_FUSION=1']
+  endif
 else
   backend_definitions += ['-DPERNIX_DISABLE_ARM64_SVE2=1']
 endif

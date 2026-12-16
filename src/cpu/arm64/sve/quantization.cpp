@@ -1,65 +1,15 @@
 #include <pernix/backend/sve.hpp>
-#include <pernix/detail/integer_representation.hpp>
+#include "register_primitives.hpp"
 
 #include <arm_sve.h>
 
 #include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <span>
 #include <type_traits>
 
 namespace pernix::internal::sve_stage {
+using namespace sve_register;
 namespace {
-template <unsigned Bits>
-inline constexpr i64 kMinimum = Bits == 1U ? i64{0} : -(i64{1} << (Bits - 1U));
-
-template <unsigned Bits>
-inline constexpr i64 kMaximum = Bits == 1U ? i64{1} : (i64{1} << (Bits - 1U)) - i64{1};
-
-template <unsigned Bits>
-constexpr float upper_bound_f32() noexcept {
-    if constexpr (Bits > static_cast<unsigned>(std::numeric_limits<float>::digits + 1)) {
-        return static_cast<float>(u64{1} << (Bits - 1U));
-    } else {
-        return static_cast<float>(kMaximum<Bits>);
-    }
-}
-
-template <unsigned Bits>
-svint32_t quantize_f32(const svbool_t pg, const svfloat32_t values, const float inverse_scale) noexcept {
-    svfloat32_t scaled = svmul_n_f32_x(pg, values, inverse_scale);
-    const svbool_t nan = svcmpuo_f32(pg, scaled, scaled);
-    scaled = svsel_f32(nan, svdup_n_f32(0.0F), scaled);
-
-    const svbool_t high = svcmpge_n_f32(pg, scaled, upper_bound_f32<Bits>());
-    const svbool_t low = svcmple_n_f32(pg, scaled, static_cast<float>(kMinimum<Bits>));
-    svfloat32_t safe = svsel_f32(high, svdup_n_f32(0.0F), scaled);
-    safe = svsel_f32(low, svdup_n_f32(0.0F), safe);
-
-    const svfloat32_t rounded = svrinti_f32_x(pg, safe);
-    svint32_t result = svcvt_s32_f32_x(pg, rounded);
-    result = svsel_s32(high, svdup_n_s32(static_cast<i32>(kMaximum<Bits>)), result);
-    return svsel_s32(low, svdup_n_s32(static_cast<i32>(kMinimum<Bits>)), result);
-}
-
-template <unsigned Bits>
-svint64_t quantize_f64(const svbool_t pg, const svfloat64_t values, const double inverse_scale) noexcept {
-    svfloat64_t scaled = svmul_n_f64_x(pg, values, inverse_scale);
-    const svbool_t nan = svcmpuo_f64(pg, scaled, scaled);
-    scaled = svsel_f64(nan, svdup_n_f64(0.0), scaled);
-
-    const svbool_t high = svcmpge_n_f64(pg, scaled, static_cast<double>(kMaximum<Bits>));
-    const svbool_t low = svcmple_n_f64(pg, scaled, static_cast<double>(kMinimum<Bits>));
-    svfloat64_t safe = svsel_f64(high, svdup_n_f64(0.0), scaled);
-    safe = svsel_f64(low, svdup_n_f64(0.0), safe);
-
-    const svfloat64_t rounded = svrinti_f64_x(pg, safe);
-    svint64_t result = svcvt_s64_f64_x(pg, rounded);
-    result = svsel_s64(high, svdup_n_s64(kMaximum<Bits>), result);
-    return svsel_s64(low, svdup_n_s64(kMinimum<Bits>), result);
-}
-
 template <unsigned Bits, typename FloatT>
 void quantize_impl(const std::span<const FloatT> input, const FloatT inverse_scale,
                    const std::span<detail::SignedQuantizedValue> output) noexcept {

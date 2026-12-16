@@ -1,5 +1,6 @@
 #include <pernix/backend/sve2.hpp>
 #include <pernix/detail/integer_representation.hpp>
+#include "register_primitives.hpp"
 
 #include <arm_sve.h>
 
@@ -41,19 +42,9 @@ void unpack_impl(const std::span<const u8> input, const std::span<detail::RawPac
         const svuint32_t indices = svindex_u32(static_cast<u32>(value), 1U);
         const svuint32_t bit_position = svmul_n_u32_x(pg, indices, Bits);
         const svuint32_t word_index = svlsr_n_u32_x(pg, bit_position, 5U);
-        const svuint32_t relative_word = svsub_n_u32_x(pg, word_index, static_cast<u32>(first_word));
         const svuint32_t shift = svand_n_u32_x(pg, bit_position, 31U);
-        const svuint32_t low_word = svtbl2_u32(source_words, relative_word);
-        const svuint32_t low = svlsr_u32_x(pg, low_word, shift);
-
-        const svbool_t crosses_word = svcmpgt_n_u32(pg, shift, 32U - Bits);
-        const svuint32_t high_index = svadd_n_u32_x(pg, relative_word, 1U);
-        const svuint32_t high_word = svtbl2_u32(source_words, high_index);
-        const svuint32_t left_shift = svsub_u32_x(pg, svdup_n_u32(32U), shift);
-        const svuint32_t safe_left_shift = svsel_u32(crosses_word, left_shift, svdup_n_u32(0));
-        svuint32_t high = svlsl_u32_x(pg, high_word, safe_left_shift);
-        high = svsel_u32(crosses_word, high, svdup_n_u32(0));
-        const svuint32_t unpacked = svand_n_u32_x(pg, svorr_u32_x(pg, low, high), detail::bit_mask<Bits>());
+        const svuint32_t unpacked = sve2_register::unpack_word_window<Bits>(
+            pg, source_words, word_index, shift, static_cast<u32>(first_word));
         svst1_u32(pg, output.data() + value, unpacked);
 
         const std::size_t remaining = output.size() - value;

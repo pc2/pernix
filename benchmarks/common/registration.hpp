@@ -2,6 +2,7 @@
 #define PERNIX_BENCHMARKS_COMMON_REGISTRATION_HPP
 
 #include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -76,6 +77,8 @@ struct RegistryReport {
         }
     }
 };
+
+std::size_t register_runtime_dispatch_benchmarks(const Options& options);
 
 inline void add_filtered(RegistryReport& report, const validation::BackendDescriptor& descriptor, const validation::Operation operation,
                          const validation::AvailabilityReason reason) {
@@ -1356,6 +1359,7 @@ inline RegistryReport register_benchmarks(const Options& options) {
     }
 
     register_stage_benchmarks(report, options);
+    report.registered += register_runtime_dispatch_benchmarks(options);
 
     for (const auto operation :
          {validation::Operation::Quantize, validation::Operation::Dequantize, validation::Operation::Pack, validation::Operation::Unpack}) {

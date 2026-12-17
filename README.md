@@ -727,12 +727,62 @@ selects the staged path and reports `PipelineFallbackReason::CustomPolicy`. A re
 compiled or is unsafe on the current CPU reports its fallback reason; the returned status still indicates whether the
 staged stages can execute. Sequential and OpenMP calls use the production batch executor for either strategy.
 
-For dynamic selection of a complete modern fused implementation, a compiled-library consumer can use
+For dynamic independent-stage composition, use `RuntimePipelineDispatcher`. Its request selects a numerical backend
+and an integer backend independently, then resolves width- and layout-specialized callbacks once when the dispatcher
+is created. It supports the existing stage pairs, runs the generic staged path in bounded two-block tiles, and keeps
+worker-local scratch bounded independently of total batch size.
+`StageBackend::Automatic` resolves to Scalar. `PipelineStrategy::Automatic` resolves to Staged, which is the stable
+default while representative native ranking data is incomplete. Explicit `Fused` requests require a registered,
+canonical fused pair and never report staged fallback as fused. The dispatcher reports the actual selected stage pair
+and strategy. Custom policies remain available through typed `Pipeline` composition. The header-only target retains
+Scalar runtime-pair functionality; non-Scalar runtime stages require the compiled library.
+
+For dynamic selection of a complete modern fused implementation, a compiled-library consumer can also use
 `FusedPipelineDispatcher`. It resolves an explicit implementation or the deterministic first eligible entry in the
 fused registry, holds that immutable descriptor, and reports the actual implementation on each call. The registry order
 is a tie-break only; it is not a fastest-backend claim. Explicit unavailable requests fail during creation. This API
-accepts all supported bit widths and block sizes at runtime; typed `Pipeline` remains the way to select staged
-compositions and custom policies.
+accepts all supported bit widths and block sizes at runtime. Complete legacy codecs remain available through the
+existing `Dispatcher` and are not promoted to canonical Auto selection.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+int main() {
+    constexpr std::uint8_t bits = 12;
+    constexpr std::uint32_t block_bytes = 64;
+    constexpr std::uint32_t blocks = 2;
+    const std::size_t values = (block_bytes * 8U) / bits * blocks;
+    std::vector<float> input(values, 0.5F);
+    std::vector<std::uint8_t> compressed(block_bytes * blocks);
+    std::vector<float> restored(values);
+
+    pernix::RuntimePipelineRequest request{
+        bits, block_bytes, pernix::StageBackend::X86Avx2, pernix::StageBackend::X86Bmi2,
+        pernix::PipelineStrategy::Staged};
+    pernix::RuntimePipelineDispatcher dispatcher;
+    const auto selected = pernix::RuntimePipelineDispatcher::create(request, dispatcher);
+    if (selected == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) return 0; // The requested CPU pair is unavailable.
+    if (selected != PERNIX_STATUS_OK) return 1;
+
+    pernix::RuntimePipelineReport report{};
+    if (dispatcher.compress_blocks(std::span<const float>(input), 4.0F,
+                                   std::span<std::uint8_t>(compressed), blocks, &report) != PERNIX_STATUS_OK)
+        return 2;
+    if (dispatcher.decompress_blocks(std::span<const std::uint8_t>(compressed), 0.25F,
+                                     std::span<float>(restored), blocks, true, &report) != PERNIX_STATUS_OK)
+        return 3;
+    return report.actual_strategy == pernix::PipelineStrategy::Staged ? 0 : 4;
+}
+```
+
+Use the typed `Pipeline` and `StagedCompressor` / `StagedDecompressor` interfaces when selecting custom policies or
+when stage policy types must remain compile-time visible. The runtime dispatcher deliberately accepts only the built-in
+canonical stage algorithms.
 
 ```cpp
 #include <pernix/pernix.hpp>

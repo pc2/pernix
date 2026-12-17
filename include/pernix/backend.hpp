@@ -15,6 +15,21 @@ enum class Backend : u8 {
     FallbackStdpar = PERNIX_BACKEND_FALLBACK_STDPAR,
 };
 
+// Runtime identities for independently selectable CPU stages. These are
+// separate from Backend, which identifies the historical complete-codec
+// implementations below.
+enum class StageBackend : u8 {
+    Scalar = 0,
+    X86Bmi2 = 1,
+    X86Avx2 = 2,
+    X86Avx512F = 3,
+    X86Avx512VBMI = 4,
+    Arm64Neon = 5,
+    Arm64Sve = 6,
+    Arm64Sve2 = 7,
+    Automatic = 255,
+};
+
 namespace backend {
 struct Scalar {};
 struct BMI2 {};

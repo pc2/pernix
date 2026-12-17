@@ -453,3 +453,22 @@ TEST(HeaderOnlyPernix, DispatcherResolvesBackendOnce) {
     EXPECT_EQ(unconfigured.compress_block(kBitWidth, kBlockSize, std::span<const float>(input), 1.0f, std::span<u8>(compressed)),
               PERNIX_STATUS_INVALID_ARGUMENT);
 }
+
+TEST(HeaderOnlyPernix, RuntimePipelineDispatcherRetainsScalarOnlyFunctionality) {
+    pernix::RuntimePipelineDispatcher dispatcher;
+    ASSERT_EQ(pernix::RuntimePipelineDispatcher::create({8, 64}, dispatcher), PERNIX_STATUS_OK);
+    EXPECT_EQ(dispatcher.numerical_backend(), pernix::StageBackend::Scalar);
+    EXPECT_EQ(dispatcher.integer_backend(), pernix::StageBackend::Scalar);
+
+    std::array<float, 64> input{};
+    std::array<u8, 64> packed{};
+    std::array<float, 64> output{};
+    ASSERT_EQ(dispatcher.compress_blocks(std::span<const float>(input), 2.0f, std::span<u8>(packed), 1), PERNIX_STATUS_OK);
+    ASSERT_EQ(dispatcher.decompress_blocks(std::span<const u8>(packed), 0.5f, std::span<float>(output), 1, true),
+              PERNIX_STATUS_OK);
+    EXPECT_EQ(output, input);
+    EXPECT_EQ(pernix::RuntimePipelineDispatcher::create(
+                  {8, 64, pernix::StageBackend::X86Avx2, pernix::StageBackend::Scalar,
+                   pernix::PipelineStrategy::Staged}, dispatcher),
+              PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
+}

@@ -315,26 +315,31 @@ bool unpack_values(const std::span<const u8> input, const std::span<RawPackedVal
     return true;
 }
 
-template <unsigned Bits, std::size_t BlockBytes>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
-void unpack_block_values_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
-    using Layout = BlockLayout<Bits, BlockBytes>;
+template <unsigned Bits>
+void unpack_values_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
     if constexpr (Bits == 4) {
-        for (usize index = 0; index < Layout::values; index += 2U) {
+        for (usize index = 0; index < output.size(); index += 2U) {
             const u8 packed = input[index / 2U];
             output[index] = static_cast<RawPackedValue>(packed & bit_mask<Bits>());
             output[index + 1U] = static_cast<RawPackedValue>(packed >> Bits);
         }
     } else if constexpr (Bits == 8) {
-        for (usize index = 0; index < Layout::values; ++index) {
+        for (usize index = 0; index < output.size(); ++index) {
             output[index] = input[index];
         }
     } else {
-        BitReader<Bits, false> reader(input.first(Layout::bytes));
-        for (RawPackedValue& value : output.first(Layout::values)) {
+        BitReader<Bits, false> reader(input);
+        for (RawPackedValue& value : output) {
             static_cast<void>(reader.read(value));
         }
     }
+}
+
+template <unsigned Bits, std::size_t BlockBytes>
+    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
+void unpack_block_values_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
+    using Layout = BlockLayout<Bits, BlockBytes>;
+    unpack_values_unchecked<Bits>(input.first(Layout::bytes), output.first(Layout::values));
 }
 
 template <unsigned Bits, typename FloatT>

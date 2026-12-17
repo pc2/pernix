@@ -23,7 +23,7 @@ endif
 backend_targets = []
 backend_definitions = []
 backend_dependencies = []
-core_sources = files('pernix.cpp', 'dispatch/select.cpp', 'execution.cpp')
+core_sources = files('pernix.cpp', 'dispatch/select.cpp', 'execution.cpp', 'runtime_stage_dispatch.cpp')
 
 stdpar_enabled = false
 if not get_option('stdpar').disabled()

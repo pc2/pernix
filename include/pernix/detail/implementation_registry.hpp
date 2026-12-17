@@ -230,16 +230,7 @@ constexpr u32 cpu_feature_mask(const CpuFeatures& features) noexcept {
     return mask;
 }
 
-enum class StageBackend : u8 {
-    Scalar,
-    X86Bmi2,
-    X86Avx2,
-    X86Avx512F,
-    X86Avx512VBMI,
-    Arm64Neon,
-    Arm64Sve,
-    Arm64Sve2,
-};
+using StageBackend = ::pernix::StageBackend;
 
 enum StageOperation : u8 {
     StageQuantization   = 1U << 0U,

@@ -41,6 +41,7 @@ compiled_test_sources = files(
   'avx2_packing_tests.cpp',
   'avx512vbmi_packing_tests.cpp',
   'x86_fusion_tests.cpp',
+  'runtime_pipeline_tests.cpp',
 )
 if host_arch in ['aarch64', 'arm64']
   compiled_test_sources += files('arm64_fusion_tests.cpp')

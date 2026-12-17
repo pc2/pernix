@@ -94,10 +94,25 @@ worker-thread lengths when OpenMP is enabled.
 Under QEMU, restrict benchmark preflight to a few widths, a single block size, and `single` workloads; emulated timings
 do not represent native ARM performance.
 
-`FusedPipelineDispatcher` is the production runtime selector for complete modern fused pairs. Its automatic mode chooses
+`RuntimePipelineDispatcher` is the production runtime selector for independently selected stage pairs. It resolves a
+pair once per dispatcher, supports explicit staged composition and registered fused pairs, and reports actual backend
+identities and strategy. Its automatic defaults choose Scalar stages and staged execution because this host does not
+provide sufficient evidence for a portable fastest-backend ranking. `FusedPipelineDispatcher` is the production runtime
+selector for complete modern fused pairs. Its automatic mode chooses
 the first compiled and runtime-safe canonical entry in registry order as a deterministic default; this is not a measured
 performance ranking. The benchmark framework registers the exact implementation descriptors from that same registry.
 Dispatch overhead comparisons should use matching width, block size, type, sign mode, workload, and execution policy.
+
+The focused runtime dispatch group adds warm resolution measurements under `cpu/runtime-dispatch/resolve/...` and
+checked API measurements under `cpu/runtime-auto/...` or `cpu/runtime-explicit/...`. It compares automatic Scalar staged
+selection with explicit AVX2/BMI2 staged and fused selection when those implementations are compiled and usable. The
+group uses one representative width (12 when included by the filter, otherwise the first requested width), one block
+layout (128 bytes when included, otherwise the first requested layout), float32, and the configured workload sizes.
+Resolution is timed separately; operation cases create the dispatcher before timing and reuse it for the batch. JSON
+counters report the actual numerical backend, integer backend, and strategy. The registration preflights the selected
+implementation against the independent oracle; an unavailable explicit pair is omitted rather than relabeled. The
+first process call is not a cold-start measurement because benchmark registration has already initialized immutable
+CPU feature discovery.
 
 ### Adding a new implementation
 

@@ -55,7 +55,7 @@ endif
 
 benchmark_exe = executable(
   'pernix-bench',
-  files('main.cpp'),
+  files('main.cpp', 'runtime_dispatch.cpp'),
   benchmark_build_config_header,
   include_directories: include_directories('.', meson.current_build_dir()),
   dependencies: [pernix_dep, validation_dep, benchmark_dep],

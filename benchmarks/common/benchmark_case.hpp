@@ -22,6 +22,12 @@ enum class PipelineStrategy : std::uint8_t {
     RegisterFused,
 };
 
+enum class RuntimeSelection : std::uint8_t {
+    None,
+    Explicit,
+    Automatic,
+};
+
 struct BenchmarkCase {
     const validation::BackendDescriptor* backend = nullptr;
     validation::Operation operation              = validation::Operation::Compress;
@@ -39,6 +45,7 @@ struct BenchmarkCase {
     bool force_parallel = true;
     std::size_t min_bytes_per_thread = 16384;
     bool explicit_sequential = false;
+    RuntimeSelection runtime_selection = RuntimeSelection::None;
     const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend = nullptr;
     const pernix::internal::dispatch_registry::StageBackendDescriptor* stage_backend_secondary = nullptr;
     const pernix::internal::dispatch_registry::FusionBackendDescriptor* fusion_backend = nullptr;
@@ -53,7 +60,11 @@ std::optional<validation::Workload> case_workload(const BenchmarkCase& benchmark
 
 inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     std::string backend_name = benchmark_case.backend == nullptr ? "unknown" : std::string(benchmark_case.backend->name);
-    if (benchmark_case.fusion_backend != nullptr) {
+    if (benchmark_case.runtime_selection == RuntimeSelection::Automatic) {
+        backend_name = "runtime-auto";
+    } else if (benchmark_case.runtime_selection == RuntimeSelection::Explicit) {
+        backend_name = "runtime-explicit";
+    } else if (benchmark_case.fusion_backend != nullptr) {
         backend_name = std::string(benchmark_case.fusion_backend->name);
     } else if (benchmark_case.stage_backend != nullptr) {
         backend_name = std::string(benchmark_case.stage_backend->name);
@@ -109,6 +120,8 @@ inline std::string benchmark_name(const BenchmarkCase& benchmark_case) {
     } else if (benchmark_case.pipeline_strategy == PipelineStrategy::RegisterFused) {
         name += "/pipeline:register-fused";
     }
+    if (benchmark_case.runtime_selection == RuntimeSelection::Automatic) name += "/dispatch:auto";
+    if (benchmark_case.runtime_selection == RuntimeSelection::Explicit) name += "/dispatch:explicit";
     name += "/bits:" + std::to_string(benchmark_case.bit_width);
     if (benchmark_case.operation != validation::Operation::Quantize && benchmark_case.operation != validation::Operation::Dequantize) {
         name += "/block:" + std::to_string(benchmark_case.block_bytes);

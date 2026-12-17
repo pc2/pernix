@@ -20,7 +20,7 @@ env:
 
 jobs:
   cuda-compile:
-    name: CUDA 12.9 sm_61 compile-only
+    name: CUDA 12.9 sm_61 and sm_89 compile-only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,9 +32,10 @@ jobs:
               apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates git ninja-build pkg-config python3-venv &&
               python3 -m venv /tmp/meson && /tmp/meson/bin/pip install --no-cache-dir meson==1.6.1 &&
               export PATH=/tmp/meson/bin:$PATH &&
-              meson setup /tmp/pernix-cuda-build /workspace -Dcuda=enabled -Dpernix_cuda_architectures=61 -Dtests=enabled -Dbenchmarks=disabled -Dexamples=false -Dinstall=false -Dopenmp=disabled &&
+              meson setup /tmp/pernix-cuda-build /workspace -Dcuda=enabled -Dpernix_cuda_architectures=61,89 -Dtests=enabled -Dbenchmarks=disabled -Dexamples=false -Dinstall=false -Dopenmp=disabled &&
               meson compile -C /tmp/pernix-cuda-build tests/pernix-cuda-tests -j2 &&
               cuobjdump --list-elf /tmp/pernix-cuda-build/src/cuda/libpernix_cuda.so | grep -q sm_61 &&
+              cuobjdump --list-elf /tmp/pernix-cuda-build/src/cuda/libpernix_cuda.so | grep -q sm_89 &&
               CUDA_VISIBLE_DEVICES= meson test -C /tmp/pernix-cuda-build --suite cuda --print-errorlogs
             '
 

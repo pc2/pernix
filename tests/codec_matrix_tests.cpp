@@ -341,27 +341,18 @@ TEST(CodecGoldenVectorTest, PacksKnownValuesLeastSignificantBitsFirst) {
     check_golden_vector(24, {0x123456, -1}, {0x56, 0x34, 0x12, 0xff, 0xff, 0xff});
 }
 
-TEST(DispatcherContractTest, AutoChoosesTheFirstSupportedBackendInPriorityOrder) {
-    constexpr std::array<pernix::Backend, 6> priority{
-        pernix::Backend::X86Avx512Vbmi, pernix::Backend::X86Bmi2,   pernix::Backend::X86Avx2,
-        pernix::Backend::Arm64Sve,      pernix::Backend::Arm64Neon, pernix::Backend::Fallback,
-    };
-
-    pernix::Backend expected = pernix::Backend::Auto;
-    for (const pernix::Backend backend : priority) {
-        pernix::Dispatcher candidate;
-        const pernix::Status status = pernix::Dispatcher::create(backend, candidate);
-        if (status == PERNIX_STATUS_OK) {
-            expected = backend;
-            break;
-        }
-        EXPECT_EQ(status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) << "backend=" << backend_name(backend);
-    }
-    ASSERT_NE(expected, pernix::Backend::Auto);
-
+TEST(DispatcherContractTest, AutoUsesCanonicalImplementationAndDoesNotPromoteLegacyCodecs) {
     pernix::Dispatcher automatic;
     ASSERT_EQ(pernix::Dispatcher::create(pernix::Backend::Auto, automatic), PERNIX_STATUS_OK);
-    EXPECT_EQ(automatic.backend(), expected);
+    EXPECT_EQ(automatic.backend(), pernix::Backend::Fallback);
+
+    pernix::Dispatcher explicit_legacy;
+    const auto legacy_status = pernix::Dispatcher::create(pernix::Backend::X86Avx2, explicit_legacy);
+    if (legacy_status == PERNIX_STATUS_OK) {
+        EXPECT_EQ(explicit_legacy.backend(), pernix::Backend::X86Avx2);
+    } else {
+        EXPECT_EQ(legacy_status, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
+    }
 }
 
 TEST(DispatcherContractTest, RejectsInvalidBackendAndPreservesMoveOwnership) {
@@ -408,6 +399,34 @@ TEST(DispatcherCapabilityTest, RejectsUnsafeAvx2StoresAndAutoFallsBackForWidthsA
         EXPECT_EQ(automatic.compress_block(bits, 64, std::span<const double>(input), 1.0, std::span<u8>(packed)), PERNIX_STATUS_OK)
             << "bits=" << static_cast<unsigned>(bits);
     }
+}
+
+TEST(DispatcherCapabilityTest, Bmi2CompleteCodecRequiresAvx2AndBmi2) {
+#if defined(PERNIX_BUILD_X86_BMI2)
+    using namespace pernix::internal;
+    using namespace pernix::internal::dispatch_registry;
+    CpuFeatures bmi2_only{};
+    bmi2_only.bmi2 = true;
+
+    pernix::Backend resolved = pernix::Backend::Auto;
+    EXPECT_EQ(resolve_codec_backend_for(pernix::Backend::X86Bmi2, true, 12, 64, bmi2_only, &resolved, true),
+              PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
+    EXPECT_EQ(resolved, pernix::Backend::Auto);
+
+    CpuFeatures avx2_bmi2{};
+    avx2_bmi2.avx2 = true;
+    avx2_bmi2.bmi2 = true;
+    EXPECT_EQ(resolve_codec_backend_for(pernix::Backend::X86Bmi2, true, 12, 64, avx2_bmi2, &resolved, true),
+              PERNIX_STATUS_OK);
+    EXPECT_EQ(resolved, pernix::Backend::X86Bmi2);
+
+    resolved = pernix::Backend::Auto;
+    EXPECT_EQ(resolve_codec_backend_for(pernix::Backend::Auto, true, 12, 64, bmi2_only, &resolved, true),
+              PERNIX_STATUS_OK);
+    EXPECT_EQ(resolved, pernix::Backend::Fallback);
+#else
+    GTEST_SKIP() << "AVX2/BMI2 legacy complete codec is not compiled";
+#endif
 }
 
 TEST(BackendAvailabilityTest, RequiredBackendsAreAvailableWhenConfiguredByCtest) {

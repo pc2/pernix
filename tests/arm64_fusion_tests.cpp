@@ -95,7 +95,7 @@ FloatT pattern_value(const std::size_t index) {
 
 template <typename FloatT>
 void verify_fusion_matrix(const FusionBackendDescriptor& descriptor) {
-    ASSERT_TRUE(descriptor.compiled);
+    ASSERT_TRUE(descriptor.capabilities.compiled);
     ASSERT_TRUE(fusion_backend_available(descriptor.backend));
     ASSERT_NE(descriptor.compress_f32, nullptr);
     ASSERT_NE(descriptor.compress_f64, nullptr);
@@ -417,13 +417,13 @@ TEST(Arm64FusionTest, DescriptorsReportStagePairsAndCapabilities) {
     EXPECT_EQ(sve->pack_backend, StageBackend::Arm64Sve);
     EXPECT_EQ(sve2->quantize_backend, StageBackend::Arm64Sve);
     EXPECT_EQ(sve2->pack_backend, StageBackend::Arm64Sve2);
-    EXPECT_EQ(sve2->required_cpu_features, CpuSve | CpuSve2);
+    EXPECT_EQ(sve2->capabilities.required_cpu_features, CpuSve | CpuSve2);
     for (const auto* descriptor : {neon, sve, sve2}) {
-        EXPECT_EQ(descriptor->min_bit_width, 1U);
-        EXPECT_EQ(descriptor->max_bit_width, 32U);
-        EXPECT_EQ(descriptor->block_size_mask, kSupportedBlockSizeMask);
-        EXPECT_TRUE(descriptor->batch);
-        EXPECT_TRUE(descriptor->thread_safe);
+        EXPECT_EQ(descriptor->capabilities.min_bit_width, 1U);
+        EXPECT_EQ(descriptor->capabilities.max_bit_width, 32U);
+        EXPECT_EQ(descriptor->capabilities.block_size_mask, kSupportedBlockSizeMask);
+        EXPECT_TRUE(descriptor->capabilities.batch);
+        EXPECT_TRUE(descriptor->capabilities.thread_safe);
         EXPECT_TRUE((descriptor->operations_and_types & CapabilityF32) != 0);
         EXPECT_TRUE((descriptor->operations_and_types & CapabilityF64) != 0);
         EXPECT_TRUE((descriptor->operations_and_types & CapabilitySignedValues) != 0);

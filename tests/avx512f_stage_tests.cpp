@@ -273,9 +273,9 @@ TEST(Avx512FStageTest, Xcr0AndSyntheticCapabilityChecksRequireFullZmmState) {
 
     const auto* descriptor = find_stage_backend(StageBackend::X86Avx512F);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_EQ(descriptor->required_cpu_features, CpuAvx512F);
-    EXPECT_EQ(descriptor->capabilities.min_bit_width, 1);
-    EXPECT_EQ(descriptor->capabilities.max_bit_width, 32);
+    EXPECT_EQ(descriptor->capabilities.common.required_cpu_features, CpuAvx512F);
+    EXPECT_EQ(descriptor->capabilities.common.min_bit_width, 1);
+    EXPECT_EQ(descriptor->capabilities.common.max_bit_width, 32);
     EXPECT_EQ(descriptor->capabilities.operations, StageQuantization | StageDequantization);
     EXPECT_EQ(descriptor->capabilities.value_representations,
               StageFloat32 | StageFloat64 | StageSignedI32 | StageRawU32);
@@ -284,7 +284,7 @@ TEST(Avx512FStageTest, Xcr0AndSyntheticCapabilityChecksRequireFullZmmState) {
 
     pernix::internal::CpuFeatures avx512f_only{};
     avx512f_only.avx512f = true;
-    EXPECT_EQ(stage_runtime_supported(*descriptor, avx512f_only), descriptor->compiled);
+    EXPECT_EQ(stage_runtime_supported(*descriptor, avx512f_only), descriptor->capabilities.common.compiled);
     avx512f_only.avx512f = false;
     avx512f_only.avx512dq = true;
     EXPECT_FALSE(stage_runtime_supported(*descriptor, avx512f_only));

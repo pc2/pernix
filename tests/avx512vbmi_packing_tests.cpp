@@ -299,9 +299,9 @@ TEST(Avx512VbmiPackingTest, RegistryRequiresOnlyFbwAndVbmiForTheIndependentStage
     using namespace pernix::internal::dispatch_registry;
     const auto* descriptor = find_stage_backend(StageBackend::X86Avx512VBMI);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_EQ(descriptor->required_cpu_features, CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi);
+    EXPECT_EQ(descriptor->capabilities.common.required_cpu_features, CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi);
 #if defined(PERNIX_BUILD_X86_AVX512VBMI_STAGES)
-    EXPECT_TRUE(descriptor->compiled);
+    EXPECT_TRUE(descriptor->capabilities.common.compiled);
     EXPECT_EQ(descriptor->capabilities.operations, StagePacking | StageUnpacking);
     EXPECT_EQ(descriptor->capabilities.value_representations, StageSignedI32 | StageRawU32 | StagePackedBytes);
     EXPECT_TRUE(supports_stage_operation(*descriptor, StagePacking, 32, 1024, StageSignedI32, true, true));
@@ -322,7 +322,7 @@ TEST(Avx512VbmiPackingTest, RegistryRequiresOnlyFbwAndVbmiForTheIndependentStage
     f_bw_vbmi.avx512f = false;
     EXPECT_FALSE(stage_runtime_supported(*descriptor, f_bw_vbmi));
 #else
-    EXPECT_FALSE(descriptor->compiled);
+    EXPECT_FALSE(descriptor->capabilities.common.compiled);
     EXPECT_FALSE(supports_stage_operation(*descriptor, StagePacking, 12, 64, StageRawU32));
 #endif
 }

@@ -272,7 +272,7 @@ public:
     }
 
 private:
-    Backend operation_backend() const noexcept { return requested_ == Backend::Auto ? Backend::Auto : backend_; }
+    Backend operation_backend() const noexcept { return backend_; }
 
     void release() noexcept {
 #if defined(PERNIX_USE_COMPILED_LIB)

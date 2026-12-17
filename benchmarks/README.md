@@ -10,10 +10,12 @@ The framework benchmarks all six scalar operations: `compress`, `decompress`, `q
 `unpack`. Compression/decompression have fused and staged scalar cases. Isolated scalar stage cases call the same typed
 interfaces exposed to C++ users; kernel cases call unchecked stage kernels after setup and correctness preflight.
 
-The development-time registry reads both `kBackendDescriptors` for fused codecs and `kStageBackendDescriptors` for
-independent stages. Stage metadata includes compiled state, CPU requirements, operations, value representations, widths,
-block sizes, batch support, and thread safety. The BMI2 stage descriptor requires BMI2 only; the existing fused BMI2
-codec descriptor still requires AVX2 and BMI2. The fused registry metadata includes
+The development-time registry reads `kBackendDescriptors` for retained legacy complete codecs,
+`kStageBackendDescriptors` for independent stages, and the same modern fused descriptors used by production dispatch.
+Shared capability fields cover compiled state, CPU requirements, widths, block sizes, batch support, thread safety, and
+numerical contract; category descriptors retain operation-specific capabilities and callbacks. The BMI2 stage requires
+BMI2 only; the retained BMI2 legacy complete codec uses AVX2 numerical kernels and requires AVX2 plus BMI2. The modern
+AVX2/BMI2 fused pipeline also requires both AVX2 and BMI2. The fused registry metadata includes
 compiled implementations, CPU feature requirements, operation and type capabilities, widths, block sizes, signed and
 unsigned decompression support, native batches, and thread safety. Registration checks runtime CPU/OS state before
 calling a kernel selector. Unsupported combinations are filtered with a reason; the registry summary and diagnostics
@@ -24,8 +26,8 @@ Current callable operations are:
 
 | Operation | Implementations | Types | Sign modes | Batch support |
 |---|---|---|---|---|
-| Compression | Scalar fused and staged; legacy AVX2/BMI2; register-fused AVX2/AVX2, AVX2/BMI2, and AVX-512F/VBMI when safe and available | f32, f64 | Not applicable | Yes |
-| Decompression | Scalar fused and staged; legacy AVX2/BMI2; register-fused AVX2/AVX2, BMI2/AVX2, and VBMI/AVX-512F when safe and available | f32, f64 | Signed, unsigned | Yes |
+| Compression | Scalar fused and staged; retained legacy x86 codecs; register-fused AVX2/AVX2, AVX2/BMI2, AVX-512F/VBMI, NEON/NEON, SVE/SVE, and SVE/SVE2 when safe and available | f32, f64 | Not applicable | Yes |
+| Decompression | Scalar fused and staged; retained legacy x86 and ARM codecs; register-fused AVX2/AVX2, BMI2/AVX2, VBMI/AVX-512F, NEON/NEON, SVE/SVE, and SVE2/SVE when safe and available | f32, f64 | Signed, unsigned | Yes |
 | Quantization | Scalar and independent AVX2, AVX-512F, ARM NEON, and baseline SVE stages | f32, f64 | Not applicable | Whole span |
 | Dequantization | Scalar and independent AVX2, AVX-512F, ARM NEON, and baseline SVE stages | f32, f64 | Signed i32, unsigned u32 | Whole span |
 | Packing | Scalar and independent BMI2, AVX2, AVX-512VBMI, ARM NEON, and baseline SVE stages | Signed i32, raw u32 | Not applicable | One or multiple blocks |
@@ -34,13 +36,15 @@ Current callable operations are:
 
 The scalar benchmark matrix covers widths 1–32, float32 and float64, signed and unsigned decode, and block sizes 64,
 128, 256, 512, and 1024 bytes. Quantize/dequantize operate on a fixed 64-byte value group, so their names omit block
-size. Fused SIMD codec kernels remain limited to widths 1–24 and their registered layouts. Automatic dispatch selects
-the scalar backend for widths 25–32. The independent BMI2 and AVX2 integer stages support widths 1–32 and all five
+size. Modern fused CPU pipelines cover widths 1–32 and all five block sizes. Retained legacy codec width/layout limits
+are enforced separately. `Backend::Auto` selects the canonical Scalar complete codec because the legacy numerical
+contracts have not all been proven equivalent on exceptional inputs. The independent BMI2 and AVX2 integer stages support widths 1–32 and all five
 block sizes. AVX-512F stages support float quantization and signed or full-range unsigned dequantization at widths 1–32.
 The independent AVX-512VBMI packing stage supports signed i32 and raw u32 input plus raw u32 unpacking at widths 1–32
 and all five block sizes. It is compiled separately with AVX-512F, AVX-512BW, and AVX-512VBMI; it does not require
-AVX-512DQ, AVX-512VL, AVX2, or BMI2. Existing fused AVX2 compression has partial-store boundary cases that can write outside some compressed
-blocks; those configurations are filtered by the same per-width capability masks used by production dispatch.
+AVX-512DQ, AVX-512VL, AVX2, or BMI2. The retained legacy AVX2 complete codec has partial-store boundary restrictions;
+those configurations are filtered by the same per-width capability masks used by production dispatch. Modern register-
+fused AVX2 pipelines use the separately validated modern packing implementation.
 The independent ARM NEON stages use baseline AArch64 Advanced SIMD, while the separate independent baseline SVE stages
 require SVE but not SVE2. Both backends support all four stages, widths 1–32, all five block sizes, float32 and float64
 conversion, and signed or full-range unsigned integer data. The SVE implementation uses scalable predicates and runtime
@@ -55,9 +59,10 @@ fused `api` cases use the checked fusion dispatch shared by `pernix::Pipeline`. 
 implementation after oracle preflight. Use identical data, block size, sign mode, and workload size when comparing
 strategies. The `single` workload reports per-block latency; a multi-block workload includes contiguous batch processing.
 
-The register-fused backend descriptors represent exactly three stage pairs: AVX2 quantization/packing and
-unpacking/dequantization, AVX2 quantization with BMI2 packing and BMI2 unpacking with AVX2 dequantization, and
-AVX-512F numerical stages with AVX-512VBMI packing/unpacking. Their names and the `/pipeline:register-fused` suffix
+The register-fused backend descriptors represent six stage pairs: AVX2 quantization/packing and
+unpacking/dequantization, AVX2 quantization with BMI2 packing and BMI2 unpacking with AVX2 dequantization, AVX-512F
+numerical stages with AVX-512VBMI packing/unpacking, NEON numerical and integer stages, baseline SVE numerical and
+integer stages, and baseline SVE numerical stages with SVE2 integer stages. Their names and the `/pipeline:register-fused` suffix
 identify the implementation actually timed. The AVX-512F/VBMI candidate requires F, BW, and VBMI for the independent
 pipeline; its availability is reported separately from the legacy AVX-512 codec, which retains its historical DQ/VL
 requirements. Runtime-unavailable fusion is omitted from timing on hosts without the required CPU and OS state.
@@ -88,6 +93,11 @@ quantize/dequantize benchmark entries. The JSON context reports SVE2 runtime vec
 worker-thread lengths when OpenMP is enabled.
 Under QEMU, restrict benchmark preflight to a few widths, a single block size, and `single` workloads; emulated timings
 do not represent native ARM performance.
+
+`FusedPipelineDispatcher` is the production runtime selector for complete modern fused pairs. Its automatic mode chooses
+the first compiled and runtime-safe canonical entry in registry order as a deterministic default; this is not a measured
+performance ranking. The benchmark framework registers the exact implementation descriptors from that same registry.
+Dispatch overhead comparisons should use matching width, block size, type, sign mode, workload, and execution policy.
 
 ### Adding a new implementation
 

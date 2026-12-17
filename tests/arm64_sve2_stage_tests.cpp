@@ -65,7 +65,8 @@ TEST(Arm64Sve2DispatchTest, UnsupportedSVE2OperationsAreRejectedWithoutWritingOu
     sve_only.sve = true;
     EXPECT_FALSE(pernix::internal::dispatch_registry::stage_runtime_supported(*descriptor, sve_only));
     sve_only.sve2 = true;
-    EXPECT_TRUE(pernix::internal::dispatch_registry::stage_runtime_supported(*descriptor, sve_only) == descriptor->compiled);
+    EXPECT_TRUE(pernix::internal::dispatch_registry::stage_runtime_supported(*descriptor, sve_only) ==
+                descriptor->capabilities.common.compiled);
     sve_only.sve = false;
     EXPECT_FALSE(pernix::internal::dispatch_registry::stage_runtime_supported(*descriptor, sve_only));
 
@@ -326,8 +327,8 @@ private:
 TEST_F(Arm64Sve2StageTest, RegistryAdvertisesOnlyIndependentIntegerStages) {
     const auto* descriptor = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Sve2);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_TRUE(descriptor->compiled);
-    EXPECT_EQ(descriptor->required_cpu_features,
+    EXPECT_TRUE(descriptor->capabilities.common.compiled);
+    EXPECT_EQ(descriptor->capabilities.common.required_cpu_features,
               static_cast<u32>(pernix::internal::dispatch_registry::CpuSve | pernix::internal::dispatch_registry::CpuSve2));
     EXPECT_EQ(descriptor->capabilities.operations,
               static_cast<u8>(pernix::internal::dispatch_registry::StagePacking | pernix::internal::dispatch_registry::StageUnpacking));

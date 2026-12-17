@@ -11,7 +11,7 @@
 #include <utility>
 
 namespace pernix {
-enum class PipelineStrategy : u8 { Staged, Fused };
+enum class PipelineStrategy : u8 { Staged, Fused, Automatic };
 
 enum class PipelineFallbackReason : u8 {
     None,
@@ -264,8 +264,8 @@ pernix_status execute_fusion_decompress_ranges(const internal::dispatch_registry
 // Checked runtime-width entry points share the production fused dispatch path with
 // Pipeline<> and support the benchmark registry without instantiating every width.
 template <typename FloatT, ::pernix::execution::PolicyType Policy>
-pernix_status run_fused_compress(const internal::dispatch_registry::FusionBackend backend, const u8 bit_width,
-                                 const u32 block_bytes, const std::span<const FloatT> input,
+pernix_status run_fused_compress(const internal::dispatch_registry::FusionBackendDescriptor* descriptor,
+                                 const u8 bit_width, const u32 block_bytes, const std::span<const FloatT> input,
                                  const FloatT inverse_scale, const std::span<u8> output, const u32 blocks,
                                  const Policy policy, PipelineReport* report = nullptr) {
     using namespace internal::dispatch_registry;
@@ -282,24 +282,24 @@ pernix_status run_fused_compress(const internal::dispatch_registry::FusionBacken
         if (report) *report = current;
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    const auto* descriptor = find_fusion_backend(backend);
-    if (descriptor == nullptr || !descriptor->compiled || !descriptor->batch || descriptor->compress_f32 == nullptr ||
-        descriptor->compress_f64 == nullptr || (descriptor->operations_and_types & CapabilityCompression) == 0 ||
-        (descriptor->block_size_mask & block_size_bit(block_bytes)) == 0 || bit_width < descriptor->min_bit_width ||
-        bit_width > descriptor->max_bit_width ||
+    if (descriptor == nullptr || !descriptor->capabilities.compiled || !descriptor->capabilities.batch ||
+        descriptor->compress_f32 == nullptr || descriptor->compress_f64 == nullptr ||
+        (descriptor->operations_and_types & CapabilityCompression) == 0 ||
+        (descriptor->capabilities.block_size_mask & block_size_bit(block_bytes)) == 0 ||
+        bit_width < descriptor->capabilities.min_bit_width || bit_width > descriptor->capabilities.max_bit_width ||
         (std::is_same_v<FloatT, f32> && (descriptor->operations_and_types & CapabilityF32) == 0) ||
         (std::is_same_v<FloatT, f64> && (descriptor->operations_and_types & CapabilityF64) == 0)) {
         current.fallback = PipelineFallbackReason::FusionNotCompiled;
         if (report) *report = current;
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
-    if (!fusion_backend_available(backend)) {
+    if (!fusion_runtime_supported(*descriptor, internal::get_cached_cpu_features())) {
         current.fallback = PipelineFallbackReason::CpuFeaturesUnavailable;
         if (report) *report = current;
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
     if constexpr (::pernix::execution::is_openmp_policy_v<Policy>) {
-        if (!descriptor->thread_safe) {
+        if (!descriptor->capabilities.thread_safe) {
             current.fallback = PipelineFallbackReason::UnsupportedBackendCombination;
             if (report) *report = current;
             return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
@@ -313,10 +313,20 @@ pernix_status run_fused_compress(const internal::dispatch_registry::FusionBacken
 }
 
 template <typename FloatT, ::pernix::execution::PolicyType Policy>
-pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBackend backend, const u8 bit_width,
-                                   const u32 block_bytes, const std::span<const u8> input, const FloatT scale,
-                                   const std::span<FloatT> output, const u32 blocks, const bool sign_values,
-                                   const Policy policy, PipelineReport* report = nullptr) {
+pernix_status run_fused_compress(const internal::dispatch_registry::FusionBackend backend, const u8 bit_width,
+                                 const u32 block_bytes, const std::span<const FloatT> input,
+                                 const FloatT inverse_scale, const std::span<u8> output, const u32 blocks,
+                                 const Policy policy, PipelineReport* report = nullptr) {
+    const auto* descriptor = internal::dispatch_registry::find_fusion_backend(backend);
+    return run_fused_compress(descriptor, bit_width, block_bytes, input, inverse_scale, output, blocks,
+                              policy, report);
+}
+
+template <typename FloatT, ::pernix::execution::PolicyType Policy>
+pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBackendDescriptor* descriptor,
+                                   const u8 bit_width, const u32 block_bytes, const std::span<const u8> input,
+                                   const FloatT scale, const std::span<FloatT> output, const u32 blocks,
+                                   const bool sign_values, const Policy policy, PipelineReport* report = nullptr) {
     using namespace internal::dispatch_registry;
     PipelineReport current{};
     current.requested = PipelineStrategy::Fused;
@@ -331,11 +341,11 @@ pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBack
         if (report) *report = current;
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    const auto* descriptor = find_fusion_backend(backend);
-    if (descriptor == nullptr || !descriptor->compiled || !descriptor->batch || descriptor->decompress_f32 == nullptr ||
-        descriptor->decompress_f64 == nullptr || (descriptor->operations_and_types & CapabilityDecompression) == 0 ||
-        (descriptor->block_size_mask & block_size_bit(block_bytes)) == 0 || bit_width < descriptor->min_bit_width ||
-        bit_width > descriptor->max_bit_width ||
+    if (descriptor == nullptr || !descriptor->capabilities.compiled || !descriptor->capabilities.batch ||
+        descriptor->decompress_f32 == nullptr || descriptor->decompress_f64 == nullptr ||
+        (descriptor->operations_and_types & CapabilityDecompression) == 0 ||
+        (descriptor->capabilities.block_size_mask & block_size_bit(block_bytes)) == 0 ||
+        bit_width < descriptor->capabilities.min_bit_width || bit_width > descriptor->capabilities.max_bit_width ||
         (std::is_same_v<FloatT, f32> && (descriptor->operations_and_types & CapabilityF32) == 0) ||
         (std::is_same_v<FloatT, f64> && (descriptor->operations_and_types & CapabilityF64) == 0) ||
         (sign_values && (descriptor->operations_and_types & CapabilitySignedValues) == 0) ||
@@ -344,13 +354,13 @@ pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBack
         if (report) *report = current;
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
-    if (!fusion_backend_available(backend)) {
+    if (!fusion_runtime_supported(*descriptor, internal::get_cached_cpu_features())) {
         current.fallback = PipelineFallbackReason::CpuFeaturesUnavailable;
         if (report) *report = current;
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
     if constexpr (::pernix::execution::is_openmp_policy_v<Policy>) {
-        if (!descriptor->thread_safe) {
+        if (!descriptor->capabilities.thread_safe) {
             current.fallback = PipelineFallbackReason::UnsupportedBackendCombination;
             if (report) *report = current;
             return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
@@ -361,6 +371,16 @@ pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBack
                                                           output, blocks, sign_values, policy, &current.execution);
     if (report) *report = current;
     return status;
+}
+
+template <typename FloatT, ::pernix::execution::PolicyType Policy>
+pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBackend backend, const u8 bit_width,
+                                   const u32 block_bytes, const std::span<const u8> input, const FloatT scale,
+                                   const std::span<FloatT> output, const u32 blocks, const bool sign_values,
+                                   const Policy policy, PipelineReport* report = nullptr) {
+    const auto* descriptor = internal::dispatch_registry::find_fusion_backend(backend);
+    return run_fused_decompress(descriptor, bit_width, block_bytes, input, scale, output, blocks,
+                                sign_values, policy, report);
 }
 }  // namespace detail
 
@@ -595,7 +615,7 @@ private:
         if (!builtin_policies) return PipelineFallbackReason::CustomPolicy;
         if (backend == FusionBackend::None) return PipelineFallbackReason::UnsupportedBackendCombination;
         const auto* descriptor = internal::dispatch_registry::find_fusion_backend(backend);
-        if (descriptor == nullptr || !descriptor->compiled) return PipelineFallbackReason::FusionNotCompiled;
+        if (descriptor == nullptr || !descriptor->capabilities.compiled) return PipelineFallbackReason::FusionNotCompiled;
         if (!internal::dispatch_registry::fusion_backend_available(backend))
             return PipelineFallbackReason::CpuFeaturesUnavailable;
         return PipelineFallbackReason::None;
@@ -627,7 +647,8 @@ public:
                                          const Policy policy, PipelineReport* report = nullptr) {
         PipelineReport current{};
         current.requested = strategy;
-        if (strategy != PipelineStrategy::Staged && strategy != PipelineStrategy::Fused) {
+        if (strategy != PipelineStrategy::Staged && strategy != PipelineStrategy::Fused &&
+            strategy != PipelineStrategy::Automatic) {
             if (report) *report = current;
             return PERNIX_STATUS_INVALID_ARGUMENT;
         }
@@ -648,7 +669,8 @@ public:
         const auto fallback = strategy == PipelineStrategy::Fused
                                   ? fusion_fallback_reason(compress_fusion_backend, builtin_compression_policies)
                                   : PipelineFallbackReason::None;
-        if (strategy == PipelineStrategy::Staged || fallback != PipelineFallbackReason::None) {
+        if (strategy == PipelineStrategy::Staged || strategy == PipelineStrategy::Automatic ||
+            fallback != PipelineFallbackReason::None) {
             current.actual = PipelineStrategy::Staged;
             current.fallback = fallback;
             const auto status = StagedCompressor::compress_blocks(input, inverse_scale, output, blocks, policy,
@@ -660,8 +682,9 @@ public:
         using internal::dispatch_registry::FusionBackend;
         const auto* descriptor = internal::dispatch_registry::find_fusion_backend(compress_fusion_backend);
         if (descriptor == nullptr || (descriptor->operations_and_types & internal::dispatch_registry::CapabilityCompression) == 0 ||
-            (descriptor->block_size_mask & internal::dispatch_registry::block_size_bit(static_cast<u32>(BlockBytes))) == 0 ||
-            Bits < descriptor->min_bit_width || Bits > descriptor->max_bit_width || !descriptor->batch) {
+            (descriptor->capabilities.block_size_mask & internal::dispatch_registry::block_size_bit(static_cast<u32>(BlockBytes))) == 0 ||
+            Bits < descriptor->capabilities.min_bit_width || Bits > descriptor->capabilities.max_bit_width ||
+            !descriptor->capabilities.batch) {
             current.actual = PipelineStrategy::Staged;
             current.fallback = PipelineFallbackReason::FusionNotCompiled;
             const auto status = StagedCompressor::compress_blocks(input, inverse_scale, output, blocks, policy,
@@ -670,7 +693,7 @@ public:
             return status;
         }
         if constexpr (execution::is_openmp_policy_v<Policy>) {
-            if (!descriptor->thread_safe) {
+            if (!descriptor->capabilities.thread_safe) {
                 current.actual = PipelineStrategy::Staged;
                 current.fallback = PipelineFallbackReason::UnsupportedBackendCombination;
                 const auto status = StagedCompressor::compress_blocks(input, inverse_scale, output, blocks, policy,
@@ -712,7 +735,8 @@ public:
                                            PipelineReport* report = nullptr) {
         PipelineReport current{};
         current.requested = strategy;
-        if (strategy != PipelineStrategy::Staged && strategy != PipelineStrategy::Fused) {
+        if (strategy != PipelineStrategy::Staged && strategy != PipelineStrategy::Fused &&
+            strategy != PipelineStrategy::Automatic) {
             if (report) *report = current;
             return PERNIX_STATUS_INVALID_ARGUMENT;
         }
@@ -733,7 +757,8 @@ public:
         const auto fallback = strategy == PipelineStrategy::Fused
                                   ? fusion_fallback_reason(decompress_fusion_backend, builtin_decompression_policies)
                                   : PipelineFallbackReason::None;
-        if (strategy == PipelineStrategy::Staged || fallback != PipelineFallbackReason::None) {
+        if (strategy == PipelineStrategy::Staged || strategy == PipelineStrategy::Automatic ||
+            fallback != PipelineFallbackReason::None) {
             current.actual = PipelineStrategy::Staged;
             current.fallback = fallback;
             const auto status = StagedDecompressor::decompress_blocks(input, scale, output, blocks, sign_values, policy,
@@ -744,8 +769,9 @@ public:
 
         const auto* descriptor = internal::dispatch_registry::find_fusion_backend(decompress_fusion_backend);
         if (descriptor == nullptr || (descriptor->operations_and_types & internal::dispatch_registry::CapabilityDecompression) == 0 ||
-            (descriptor->block_size_mask & internal::dispatch_registry::block_size_bit(static_cast<u32>(BlockBytes))) == 0 ||
-            Bits < descriptor->min_bit_width || Bits > descriptor->max_bit_width || !descriptor->batch ||
+            (descriptor->capabilities.block_size_mask & internal::dispatch_registry::block_size_bit(static_cast<u32>(BlockBytes))) == 0 ||
+            Bits < descriptor->capabilities.min_bit_width || Bits > descriptor->capabilities.max_bit_width ||
+            !descriptor->capabilities.batch ||
             (sign_values && (descriptor->operations_and_types & internal::dispatch_registry::CapabilitySignedValues) == 0) ||
             (!sign_values && (descriptor->operations_and_types & internal::dispatch_registry::CapabilityUnsignedValues) == 0)) {
             current.actual = PipelineStrategy::Staged;
@@ -756,7 +782,7 @@ public:
             return status;
         }
         if constexpr (execution::is_openmp_policy_v<Policy>) {
-            if (!descriptor->thread_safe) {
+            if (!descriptor->capabilities.thread_safe) {
                 current.actual = PipelineStrategy::Staged;
                 current.fallback = PipelineFallbackReason::UnsupportedBackendCombination;
                 const auto status = StagedDecompressor::decompress_blocks(input, scale, output, blocks, sign_values,
@@ -771,6 +797,179 @@ public:
         if (report) *report = current;
         return status;
     }
+};
+
+// Runtime selection for complete modern fused pipelines. Generic staged
+// composition remains available through Pipeline<stage tags...>; legacy
+// complete codecs remain available through Dispatcher.
+enum class FusedPipelineBackend : u8 {
+    Automatic,
+    AVX2,
+    AVX2_BMI2,
+    AVX512F_VBMI,
+    NEON,
+    SVE,
+    SVE2,
+};
+
+struct FusedPipelineReport {
+    FusedPipelineBackend requested_backend = FusedPipelineBackend::Automatic;
+    FusedPipelineBackend actual_backend = FusedPipelineBackend::Automatic;
+    PipelineStrategy requested_strategy = PipelineStrategy::Fused;
+    PipelineStrategy actual_strategy = PipelineStrategy::Fused;
+    PipelineFallbackReason fallback = PipelineFallbackReason::None;
+    execution::Report execution{};
+};
+
+class FusedPipelineDispatcher {
+public:
+    FusedPipelineDispatcher() = default;
+
+    static pernix_status create(const FusedPipelineBackend requested, FusedPipelineDispatcher& output) noexcept {
+        using namespace internal::dispatch_registry;
+        FusedPipelineDispatcher candidate;
+        candidate.requested_ = requested;
+        const FusionBackend requested_backend = to_internal_backend(requested);
+        if (requested == FusedPipelineBackend::Automatic) {
+            // Registry order is a stable deterministic tie-break. It does not
+            // claim that the first eligible implementation is fastest.
+            for (const auto& descriptor : registered_fusion_backends()) {
+                if (!descriptor.capabilities.compiled || !fusion_backend_available(descriptor.backend) ||
+                    !descriptor.capabilities.batch || !descriptor.capabilities.thread_safe ||
+                    !has_complete_runtime_contract(descriptor)) {
+                    continue;
+                }
+                candidate.descriptor_ = &descriptor;
+                candidate.backend_ = from_internal_backend(descriptor.backend);
+                candidate.configured_ = true;
+                output = candidate;
+                return PERNIX_STATUS_OK;
+            }
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+        }
+
+        if (requested_backend == FusionBackend::None) return PERNIX_STATUS_UNSUPPORTED_BACKEND;
+        const auto* descriptor = find_fusion_backend(requested_backend);
+        if (descriptor == nullptr || !descriptor->capabilities.compiled || !fusion_backend_available(requested_backend) ||
+            !descriptor->capabilities.batch || !descriptor->capabilities.thread_safe || !has_complete_runtime_contract(*descriptor)) {
+            return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
+        }
+        candidate.descriptor_ = descriptor;
+        candidate.backend_ = requested;
+        candidate.configured_ = true;
+        output = candidate;
+        return PERNIX_STATUS_OK;
+    }
+
+    bool configured() const noexcept { return configured_; }
+    FusedPipelineBackend backend() const noexcept { return configured_ ? backend_ : FusedPipelineBackend::Automatic; }
+    std::string_view implementation_name() const noexcept {
+        return descriptor_ == nullptr ? std::string_view{} : descriptor_->name;
+    }
+    PipelineStrategy strategy() const noexcept { return PipelineStrategy::Fused; }
+
+    template <typename FloatT, execution::PolicyType Policy>
+        requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
+    pernix_status compress_blocks(const u8 bit_width, const u32 block_bytes, const std::span<const FloatT> input,
+                                  const FloatT inverse_scale, const std::span<u8> output, const u32 blocks,
+                                  const Policy policy, FusedPipelineReport* report = nullptr) const {
+        FusedPipelineReport current{requested_, backend_, PipelineStrategy::Fused, PipelineStrategy::Fused,
+                                   PipelineFallbackReason::None, {}};
+        if (!configured_ || descriptor_ == nullptr) {
+            if (report) *report = current;
+            return PERNIX_STATUS_INVALID_ARGUMENT;
+        }
+        PipelineReport pipeline_report{};
+        const auto status = detail::run_fused_compress(descriptor_, bit_width, block_bytes, input, inverse_scale,
+                                                        output, blocks, policy, &pipeline_report);
+        current.fallback = pipeline_report.fallback;
+        current.execution = pipeline_report.execution;
+        if (report) *report = current;
+        return status;
+    }
+
+    template <typename FloatT>
+        requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
+    pernix_status compress_blocks(const u8 bit_width, const u32 block_bytes, const std::span<const FloatT> input,
+                                  const FloatT inverse_scale, const std::span<u8> output, const u32 blocks,
+                                  FusedPipelineReport* report = nullptr) const {
+        return compress_blocks(bit_width, block_bytes, input, inverse_scale, output, blocks, execution::Sequential{}, report);
+    }
+
+    template <typename FloatT, execution::PolicyType Policy>
+        requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
+    pernix_status decompress_blocks(const u8 bit_width, const u32 block_bytes, const std::span<const u8> input,
+                                    const FloatT scale, const std::span<FloatT> output, const u32 blocks,
+                                    const bool sign_values, const Policy policy, FusedPipelineReport* report = nullptr) const {
+        FusedPipelineReport current{requested_, backend_, PipelineStrategy::Fused, PipelineStrategy::Fused,
+                                   PipelineFallbackReason::None, {}};
+        if (!configured_ || descriptor_ == nullptr) {
+            if (report) *report = current;
+            return PERNIX_STATUS_INVALID_ARGUMENT;
+        }
+        PipelineReport pipeline_report{};
+        const auto status = detail::run_fused_decompress(descriptor_, bit_width, block_bytes, input, scale,
+                                                          output, blocks, sign_values, policy, &pipeline_report);
+        current.fallback = pipeline_report.fallback;
+        current.execution = pipeline_report.execution;
+        if (report) *report = current;
+        return status;
+    }
+
+    template <typename FloatT>
+        requires(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>)
+    pernix_status decompress_blocks(const u8 bit_width, const u32 block_bytes, const std::span<const u8> input,
+                                    const FloatT scale, const std::span<FloatT> output, const u32 blocks,
+                                    const bool sign_values, FusedPipelineReport* report = nullptr) const {
+        return decompress_blocks(bit_width, block_bytes, input, scale, output, blocks, sign_values,
+                                  execution::Sequential{}, report);
+    }
+
+private:
+    static constexpr internal::dispatch_registry::FusionBackend to_internal_backend(const FusedPipelineBackend backend) noexcept {
+        using internal::dispatch_registry::FusionBackend;
+        switch (backend) {
+            case FusedPipelineBackend::Automatic: return FusionBackend::None;
+            case FusedPipelineBackend::AVX2: return FusionBackend::X86Avx2Avx2;
+            case FusedPipelineBackend::AVX2_BMI2: return FusionBackend::X86Avx2Bmi2;
+            case FusedPipelineBackend::AVX512F_VBMI: return FusionBackend::X86Avx512FVbmi;
+            case FusedPipelineBackend::NEON: return FusionBackend::Arm64NeonNeon;
+            case FusedPipelineBackend::SVE: return FusionBackend::Arm64SveSve;
+            case FusedPipelineBackend::SVE2: return FusionBackend::Arm64SveSve2;
+        }
+        return FusionBackend::None;
+    }
+
+    static constexpr FusedPipelineBackend from_internal_backend(
+        const internal::dispatch_registry::FusionBackend backend) noexcept {
+        using internal::dispatch_registry::FusionBackend;
+        switch (backend) {
+            case FusionBackend::X86Avx2Avx2: return FusedPipelineBackend::AVX2;
+            case FusionBackend::X86Avx2Bmi2: return FusedPipelineBackend::AVX2_BMI2;
+            case FusionBackend::X86Avx512FVbmi: return FusedPipelineBackend::AVX512F_VBMI;
+            case FusionBackend::Arm64NeonNeon: return FusedPipelineBackend::NEON;
+            case FusionBackend::Arm64SveSve: return FusedPipelineBackend::SVE;
+            case FusionBackend::Arm64SveSve2: return FusedPipelineBackend::SVE2;
+            case FusionBackend::None: return FusedPipelineBackend::Automatic;
+        }
+        return FusedPipelineBackend::Automatic;
+    }
+
+    static constexpr bool has_complete_runtime_contract(const internal::dispatch_registry::FusionBackendDescriptor& descriptor) noexcept {
+        using namespace internal::dispatch_registry;
+        constexpr u16 expected = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression | CapabilityBatch |
+                                 CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
+        return (descriptor.operations_and_types & expected) == expected && descriptor.compress_f32 != nullptr &&
+               descriptor.compress_f64 != nullptr && descriptor.decompress_f32 != nullptr && descriptor.decompress_f64 != nullptr &&
+               descriptor.capabilities.min_bit_width == 1 && descriptor.capabilities.max_bit_width == 32 &&
+               descriptor.capabilities.block_size_mask == kSupportedBlockSizeMask &&
+               descriptor.capabilities.numerical_contract == NumericalContract::CanonicalModern;
+    }
+
+    FusedPipelineBackend requested_ = FusedPipelineBackend::Automatic;
+    FusedPipelineBackend backend_ = FusedPipelineBackend::Automatic;
+    const internal::dispatch_registry::FusionBackendDescriptor* descriptor_ = nullptr;
+    bool configured_ = false;
 };
 }  // namespace pernix
 

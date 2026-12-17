@@ -39,12 +39,11 @@ decompression treats it as unsigned. Width one preserves the scalar format's spe
 modes.
 
 The scalar backend packs and unpacks with a portable word-at-a-time bitstream reader and writer. The serialized block
-is not a native integer dump. Fused SIMD codecs remain limited to the widths and layouts their kernels support;
-automatic fused dispatch falls back to scalar for widths 25–32. The independent BMI2 and AVX2 stage APIs support all
-widths 1–32 and all five block sizes. AVX-512F adds independent float quantization and dequantization stages for widths
-1–32, while AVX-512VBMI adds independent signed/raw packing and raw unpacking for the same widths and block sizes.
-Those stages compose through the existing pipeline API. An explicit SIMD request for an unavailable configuration returns
-`PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
+is not a native integer dump. The modern SIMD stages and fused pipelines support widths 1–32 and all five block sizes.
+The older complete AVX2 and BMI2 codecs remain limited to their registered safe widths and layouts. The legacy runtime
+`Backend::Auto` path selects the canonical Scalar codec because the legacy kernels have not been proven to match the
+canonical numerical contract for every exceptional input. Use an explicit backend to request a retained legacy codec.
+An explicit unavailable SIMD request returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`.
 
 ## Quantization And Scale
 
@@ -132,8 +131,8 @@ does not require AVX2. A mixed pipeline can keep quantization and dequantization
 and unpacking. It covers widths 1–32 and block sizes 64, 128, 256, 512, and 1024 bytes, with single-block and batch
 operations. The policy overloads support sequential or OpenMP batch execution. PEXT/PDEP throughput varies across x86
 microarchitectures, so use the registered pack/unpack benchmarks before choosing it over scalar stages. The existing
-`pernix::Backend::X86Bmi2` dispatcher backend remains the fused codec implementation and still requires both AVX2 and
-BMI2.
+`pernix::Backend::X86Bmi2` legacy complete codec uses AVX2 numerical kernels and BMI2 packing, so it requires both
+AVX2 and BMI2. The independent BMI2 stage remains BMI2-only.
 
 On x86-64 builds with `-Dx86_avx2=enabled` (or `auto` when supported), `pernix::backend::AVX2` provides independent
 quantization, dequantization, packing, and unpacking stages. The floating-point stages support float32 and float64;
@@ -644,7 +643,8 @@ executor. AVX2 stages compose with one another or with Scalar and BMI2 stages th
 `Staged` strategy runs the selected independent stage pair. The `Fused` strategy requests a specialized register-level
 pipeline when the selected stage pair has one. The report records both the requested and actual strategy, the fallback
 reason, and the execution-policy report. Custom stage policies use the staged path so their behavior is preserved.
-`Compressor`, `Decompressor`, and the runtime dispatcher keep their existing automatic backend behavior.
+`Automatic` strategy uses the selected generic staged path as its conservative default; it does not claim that fusion is
+always faster. `Compressor` and `Decompressor` retain their compile-time selected behavior.
 
 The compiled fused pairs are AVX2 quantization with AVX2 packing, AVX2 quantization with BMI2 packing, and AVX-512F
 quantization with AVX-512VBMI packing. Decompression uses the corresponding reverse pairs: AVX2 unpacking with AVX2
@@ -727,6 +727,42 @@ selects the staged path and reports `PipelineFallbackReason::CustomPolicy`. A re
 compiled or is unsafe on the current CPU reports its fallback reason; the returned status still indicates whether the
 staged stages can execute. Sequential and OpenMP calls use the production batch executor for either strategy.
 
+For dynamic selection of a complete modern fused implementation, a compiled-library consumer can use
+`FusedPipelineDispatcher`. It resolves an explicit implementation or the deterministic first eligible entry in the
+fused registry, holds that immutable descriptor, and reports the actual implementation on each call. The registry order
+is a tie-break only; it is not a fastest-backend claim. Explicit unavailable requests fail during creation. This API
+accepts all supported bit widths and block sizes at runtime; typed `Pipeline` remains the way to select staged
+compositions and custom policies.
+
+```cpp
+#include <pernix/pernix.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+int main() {
+    constexpr std::uint8_t bits = 12;
+    constexpr std::uint32_t block_bytes = 64;
+    constexpr std::uint32_t blocks = 1;
+    const std::size_t values = (block_bytes * 8U) / bits;
+    std::vector<float> input(values, 0.5F);
+    std::vector<std::uint8_t> compressed(block_bytes * blocks);
+
+    pernix::FusedPipelineDispatcher dispatcher;
+    if (pernix::FusedPipelineDispatcher::create(pernix::FusedPipelineBackend::Automatic, dispatcher) != PERNIX_STATUS_OK)
+        return 1;
+
+    pernix::FusedPipelineReport report{};
+    if (dispatcher.compress_blocks(bits, block_bytes, std::span<const float>(input), 4.0F,
+                                   std::span<std::uint8_t>(compressed), blocks, &report) != PERNIX_STATUS_OK)
+        return 2;
+    // report.actual_backend identifies the selected fused implementation.
+    return report.actual_strategy == pernix::PipelineStrategy::Fused ? 0 : 3;
+}
+```
+
 Parallel operations require nonoverlapping input and output buffers and validate the whole workload before launching
 workers. Workers process contiguous complete blocks or value ranges; staged buffers are private. A worker error is
 reported using the lowest failing worker index, and output may be partially written. Worker exceptions are translated to
@@ -805,9 +841,12 @@ documented quantization model.
 ## Backends
 
 `PERNIX_BACKEND_FALLBACK` is the portable scalar backend and is always available. Create a dispatcher once before
-processing data, then reuse it for compression and decompression. `PERNIX_BACKEND_AUTO` resolves to one concrete backend
-when the dispatcher is created: AVX512 VBMI, BMI2, AVX2, SVE2, NEON, then scalar fallback, subject to the kernels built
-for the library and CPU features available on the host. The selected backend stays fixed for that dispatcher's lifetime.
+processing data, then reuse it for compression and decompression. `PERNIX_BACKEND_AUTO` resolves to the canonical Scalar
+complete codec when the dispatcher is created. This conservative choice prevents automatic selection of legacy kernels
+whose exceptional-value numerical behavior has not been proven equivalent. Explicit `PERNIX_BACKEND_*` requests remain
+available for those legacy codecs. For modern complete fused pipelines, use `FusedPipelineDispatcher`; automatic
+selection there filters compiled, runtime-safe, canonical fused implementations and chooses the first eligible registry
+entry without claiming it is fastest. The selected implementation stays fixed for that dispatcher's lifetime.
 The C++ `Dispatcher` is move-only. In compiled builds it owns and releases a dispatcher handle; the C API exposes
 explicit create and destroy functions. Compiled C++ and C calls share the library registry; the header-only C++ target
 uses the same registry definitions inline.
@@ -823,13 +862,14 @@ Current backend enum values:
 * `PERNIX_BACKEND_ARM64_SVE`
 * `PERNIX_BACKEND_FALLBACK_STDPAR`
 
-Auto resolves once and never switches backends per operation. If the selected backend has no kernel for an operation,
-that call returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`. ARM64 compression kernels are currently incomplete, so use
-the fallback backend for a portable compression/decompression round trip on ARM64.
+`Dispatcher::create(Backend::Auto, ...)` resolves to the canonical Scalar complete codec and holds that selection for its
+lifetime. One-shot API calls resolve their request for each operation. If an explicitly selected backend has no kernel for
+an operation or configuration, that call returns `PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION`. ARM64 provides independent
+NEON, SVE, and SVE2 stages plus modern fused pipelines; legacy ARM complete codecs retain their narrower registered
+capabilities.
 
 x86 SIMD kernels are compiled with per-source ISA flags when enabled. Generic dispatch and fallback code are built for
-the
-baseline target. ARM decompression paths exist, but ARM compression is incomplete/stubbed. The stdpar fallback is
+the baseline target. The stdpar fallback is
 disabled by default. `-Dstdpar=enabled` exposes its legacy dispatch backend in the header-only target; the compiled
 library currently retains the public enum but does not register that backend. Its 8-value grouped implementation uses
 sequential `std::for_each_n` by default. Defining
@@ -837,9 +877,10 @@ sequential `std::for_each_n` by default. Defining
 that execution policy; Meson does not set this macro. This legacy backend is separate from the explicit sequential and
 OpenMP execution policies documented above.
 
-The independent BMI2 and AVX2 stages are listed in the C++ stage registry, not as fused dispatcher backends. BMI2
+The independent BMI2 and AVX2 stages are listed in the C++ stage registry, not as `pernix_backend` values. BMI2
 packing requires BMI2 alone; AVX2 stages require AVX2 and OS XMM/YMM state support, without BMI2. The older
-`PERNIX_BACKEND_X86_BMI2` enum continues to identify the fused AVX2+BMI2 codec.
+`PERNIX_BACKEND_X86_BMI2` enum identifies its legacy AVX2+BMI2 complete codec, while the modern AVX2+BMI2
+register-fused pipeline is selected through `FusedPipelineDispatcher` or the typed pipeline API.
 
 ## C++ Example
 
@@ -1155,21 +1196,22 @@ functional and instruction-level validation only; its timing is not representati
 
 ## Limitations
 
-* Public documentation is centered on fixed 64-byte blocks; larger accepted block sizes are compatibility/internal
-  paths.
-* Scalar NaN, infinity, saturation, and rounding behavior is specified above. SIMD backends retain their own supported
-  width limits and may differ in floating-point details.
+* The public codec supports compressed blocks of 64, 128, 256, 512, and 1024 bytes and widths 1–32. Some retained legacy
+  complete codecs have narrower registered safety restrictions.
+* Modern Scalar, SIMD stages, and modern fused pipelines follow the canonical numerical contract described above.
+  Retained legacy complete codecs have not all been proven equivalent for exceptional values and are therefore excluded
+  from automatic complete-codec selection.
 * Scale must be positive and finite.
-* ARM64 compression backends are incomplete/stubbed.
 * `PERNIX_BACKEND_FALLBACK_STDPAR` is not exported by the compiled library target.
 * The packed format is intended to be stable for a given bit width and sign mode, but PERNIX is still pre-1.0.
 
 ## Performance Notes
 
-Decompression is the performance-sensitive path. Prefer `PERNIX_BACKEND_AUTO` for normal use so PERNIX can select an
-available optimized backend. Use `PERNIX_BACKEND_FALLBACK` when deterministic portable fallback behavior is more
-important
-than backend selection.
+Decompression is the performance-sensitive path. `PERNIX_BACKEND_AUTO` selects the canonical Scalar complete codec;
+use typed independent stages or `FusedPipelineDispatcher` when selecting modern CPU implementations explicitly. The
+automatic fused selector chooses the first eligible implementation in registry order for deterministic behavior, not
+as a claim that it is fastest. Native ARM and AVX-512VBMI performance have not been established on this development
+host.
 
 The scalar implementation is the single portable backend and contains no explicit SIMD intrinsics. Compilers may
 autovectorize independent scalar loops. The benchmark framework measures all six scalar operations and compares fused

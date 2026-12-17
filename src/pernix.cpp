@@ -5,10 +5,9 @@
 
 struct pernix_dispatcher {
     pernix::Backend backend;
-    pernix::Backend requested;
 
     pernix::Backend operation_backend() const noexcept {
-        return requested == pernix::Backend::Auto ? pernix::Backend::Auto : backend;
+        return backend;
     }
 };
 
@@ -131,7 +130,7 @@ pernix_status pernix_dispatcher_create(pernix_backend backend, pernix_dispatcher
         return status;
     }
 
-    auto* created = new (std::nothrow) pernix_dispatcher{resolved, static_cast<pernix::Backend>(backend)};
+    auto* created = new (std::nothrow) pernix_dispatcher{resolved};
     if (created == nullptr) {
         return PERNIX_STATUS_OUT_OF_MEMORY;
     }

@@ -61,8 +61,8 @@ template <typename FloatT>
 void verify_backend_operations(const pernix::validation::BackendDescriptor& descriptor, pernix::Dispatcher& dispatcher) {
     using namespace pernix::validation;
     const auto float_type = std::is_same_v<FloatT, float> ? ValueType::Float32 : ValueType::Float64;
-    const auto bits_begin = descriptor.capabilities.min_bit_width;
-    const auto bits_end   = descriptor.capabilities.max_bit_width;
+    const auto bits_begin = descriptor.capabilities.common.min_bit_width;
+    const auto bits_end   = descriptor.capabilities.common.max_bit_width;
 
     for (unsigned bits = bits_begin; bits <= bits_end; ++bits) {
         for (const auto block_bytes : kBlockSizes) {
@@ -282,7 +282,7 @@ TEST(BenchmarkFramework, CapabilityFilteringTracksScalarWidthsAndUnsafeSimdConfi
 
     const auto unsupported_features = pernix::internal::CpuFeatures{};
     auto synthetic                  = *scalar;
-    synthetic.required_cpu_features = 1U << 31U;
+    synthetic.capabilities.common.required_cpu_features = 1U << 31U;
     EXPECT_FALSE(runtime_supported(synthetic, unsupported_features));
     EXPECT_EQ(availability_reason(synthetic, unsupported_features), AvailabilityReason::RuntimeCpuUnsupported);
 

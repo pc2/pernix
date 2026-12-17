@@ -175,9 +175,9 @@ TEST(Bmi2StageTest, RegistryRequiresBmi2WithoutAvx2) {
     using namespace pernix::internal::dispatch_registry;
     const auto* descriptor = find_stage_backend(StageBackend::X86Bmi2);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_EQ(descriptor->required_cpu_features, CpuBmi2);
+    EXPECT_EQ(descriptor->capabilities.common.required_cpu_features, CpuBmi2);
 #if defined(PERNIX_BUILD_X86_BMI2_STAGES)
-    EXPECT_TRUE(descriptor->compiled);
+    EXPECT_TRUE(descriptor->capabilities.common.compiled);
     EXPECT_TRUE(supports_stage_operation(*descriptor, StagePacking, 32, 1024, StageSignedI32, true, true));
     EXPECT_TRUE(supports_stage_operation(*descriptor, StageUnpacking, 1, 64, StageRawU32, true, true));
     pernix::internal::CpuFeatures bmi2_only{};
@@ -186,7 +186,7 @@ TEST(Bmi2StageTest, RegistryRequiresBmi2WithoutAvx2) {
     bmi2_only.bmi2 = false;
     EXPECT_FALSE(stage_runtime_supported(*descriptor, bmi2_only));
 #else
-    EXPECT_FALSE(descriptor->compiled);
+    EXPECT_FALSE(descriptor->capabilities.common.compiled);
     EXPECT_FALSE(supports_stage_operation(*descriptor, StagePacking, 32, 1024, StageSignedI32, true, true));
 #endif
 }

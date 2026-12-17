@@ -121,7 +121,8 @@ inline bool runtime_supported(const BackendDescriptor& descriptor,
                               const pernix::internal::CpuFeatures& features = pernix::internal::get_cached_cpu_features()) noexcept {
     using namespace pernix::internal::dispatch_registry;
     const std::uint32_t detected = cpu_feature_mask(features);
-    return (detected & descriptor.required_cpu_features) == descriptor.required_cpu_features;
+    const auto required = descriptor.capabilities.common.required_cpu_features;
+    return descriptor.capabilities.common.compiled && (detected & required) == required;
 }
 
 constexpr AvailabilityReason configuration_reason(const BackendDescriptor& descriptor, const Operation operation,
@@ -132,7 +133,8 @@ constexpr AvailabilityReason configuration_reason(const BackendDescriptor& descr
     if (!supports_operation(descriptor, operation)) {
         return AvailabilityReason::OperationUnsupported;
     }
-    if (bit_width < descriptor.capabilities.min_bit_width || bit_width > descriptor.capabilities.max_bit_width) {
+    if (bit_width < descriptor.capabilities.common.min_bit_width ||
+        bit_width > descriptor.capabilities.common.max_bit_width) {
         return AvailabilityReason::BitWidthUnsupported;
     }
     if (!pernix::internal::dispatch_registry::supports_block_size(descriptor, block_size)) {

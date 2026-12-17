@@ -263,7 +263,7 @@ private:
 TEST(Arm64NeonStageTest, RegistryAdvertisesAllIndependentStages) {
     const auto* descriptor = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Neon);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_TRUE(descriptor->compiled);
+    EXPECT_TRUE(descriptor->capabilities.common.compiled);
     EXPECT_TRUE(pernix::detail::backend_implementation<pernix::backend::NEON>::available());
     for (unsigned bits = 1; bits <= 32; ++bits) {
         for (const auto block_bytes : kBlockSizes) {

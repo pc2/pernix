@@ -49,6 +49,37 @@ using namespace arm_fusion;
 
 inline constexpr u16 kFusionBlockSizeMask = kSupportedBlockSizeMask;
 
+#if defined(PERNIX_BUILD_X86_AVX2_FUSION)
+#define PERNIX_X86_AVX2_COMPILED true
+#else
+#define PERNIX_X86_AVX2_COMPILED false
+#endif
+#if defined(PERNIX_BUILD_X86_AVX2_BMI2_FUSION)
+#define PERNIX_X86_AVX2_BMI2_COMPILED true
+#else
+#define PERNIX_X86_AVX2_BMI2_COMPILED false
+#endif
+#if defined(PERNIX_BUILD_X86_AVX512_F_VBMI_FUSION)
+#define PERNIX_X86_AVX512_VBMI_COMPILED true
+#else
+#define PERNIX_X86_AVX512_VBMI_COMPILED false
+#endif
+#if defined(PERNIX_BUILD_ARM64_NEON_FUSION)
+#define PERNIX_ARM64_NEON_COMPILED true
+#else
+#define PERNIX_ARM64_NEON_COMPILED false
+#endif
+#if defined(PERNIX_BUILD_ARM64_SVE_FUSION)
+#define PERNIX_ARM64_SVE_COMPILED true
+#else
+#define PERNIX_ARM64_SVE_COMPILED false
+#endif
+#if defined(PERNIX_BUILD_ARM64_SVE_SVE2_FUSION)
+#define PERNIX_ARM64_SVE_SVE2_COMPILED true
+#else
+#define PERNIX_ARM64_SVE_SVE2_COMPILED false
+#endif
+
 const FusionBackendDescriptor kFusionBackendDescriptors[] = {
     {FusionBackend::X86Avx2Avx2,
      "x86-avx2+x86-avx2",
@@ -56,18 +87,8 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
      StageBackend::X86Avx2,
      StageBackend::X86Avx2,
      StageBackend::X86Avx2,
-     CpuAvx2,
-#if defined(PERNIX_BUILD_X86_AVX2_FUSION)
-     true,
-#else
-     false,
-#endif
-     1,
-     32,
-     kFusionBlockSizeMask,
+     {CpuAvx2, PERNIX_X86_AVX2_COMPILED, 1, 32, kFusionBlockSizeMask, true, true},
      kRegisterFusionCapabilities,
-     true,
-     true,
 #if defined(PERNIX_BUILD_X86_AVX2_FUSION)
      &avx2_avx2_compress_f32,
      &avx2_avx2_compress_f64,
@@ -86,18 +107,8 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
      StageBackend::X86Bmi2,
      StageBackend::X86Bmi2,
      StageBackend::X86Avx2,
-     CpuAvx2 | CpuBmi2,
-#if defined(PERNIX_BUILD_X86_AVX2_BMI2_FUSION)
-     true,
-#else
-     false,
-#endif
-     1,
-     32,
-     kFusionBlockSizeMask,
+     {CpuAvx2 | CpuBmi2, PERNIX_X86_AVX2_BMI2_COMPILED, 1, 32, kFusionBlockSizeMask, true, true},
      kRegisterFusionCapabilities,
-     true,
-     true,
 #if defined(PERNIX_BUILD_X86_AVX2_BMI2_FUSION)
      &avx2_bmi2_compress_f32,
      &avx2_bmi2_compress_f64,
@@ -116,18 +127,9 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
      StageBackend::X86Avx512VBMI,
      StageBackend::X86Avx512VBMI,
      StageBackend::X86Avx512F,
-     CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi,
-#if defined(PERNIX_BUILD_X86_AVX512_F_VBMI_FUSION)
-     true,
-#else
-     false,
-#endif
-     1,
-     32,
-     kFusionBlockSizeMask,
+     {CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi, PERNIX_X86_AVX512_VBMI_COMPILED,
+      1, 32, kFusionBlockSizeMask, true, true},
      kRegisterFusionCapabilities,
-     true,
-     true,
 #if defined(PERNIX_BUILD_X86_AVX512_F_VBMI_FUSION)
      &avx512f_vbmi_compress_f32,
      &avx512f_vbmi_compress_f64,
@@ -146,18 +148,8 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
      StageBackend::Arm64Neon,
      StageBackend::Arm64Neon,
      StageBackend::Arm64Neon,
-     CpuNeon,
-#if defined(PERNIX_BUILD_ARM64_NEON_FUSION)
-     true,
-#else
-     false,
-#endif
-     1,
-     32,
-     kFusionBlockSizeMask,
+     {CpuNeon, PERNIX_ARM64_NEON_COMPILED, 1, 32, kFusionBlockSizeMask, true, true},
      kRegisterFusionCapabilities,
-     true,
-     true,
 #if defined(PERNIX_BUILD_ARM64_NEON_FUSION)
      &neon_neon_compress_f32,
      &neon_neon_compress_f64,
@@ -176,18 +168,8 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
      StageBackend::Arm64Sve,
      StageBackend::Arm64Sve,
      StageBackend::Arm64Sve,
-     CpuSve,
-#if defined(PERNIX_BUILD_ARM64_SVE_FUSION)
-     true,
-#else
-     false,
-#endif
-     1,
-     32,
-     kFusionBlockSizeMask,
+     {CpuSve, PERNIX_ARM64_SVE_COMPILED, 1, 32, kFusionBlockSizeMask, true, true},
      kRegisterFusionCapabilities,
-     true,
-     true,
 #if defined(PERNIX_BUILD_ARM64_SVE_FUSION)
      &sve_sve_compress_f32,
      &sve_sve_compress_f64,
@@ -206,18 +188,8 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
      StageBackend::Arm64Sve2,
      StageBackend::Arm64Sve2,
      StageBackend::Arm64Sve,
-     CpuSve | CpuSve2,
-#if defined(PERNIX_BUILD_ARM64_SVE_SVE2_FUSION)
-     true,
-#else
-     false,
-#endif
-     1,
-     32,
-     kFusionBlockSizeMask,
+     {CpuSve | CpuSve2, PERNIX_ARM64_SVE_SVE2_COMPILED, 1, 32, kFusionBlockSizeMask, true, true},
      kRegisterFusionCapabilities,
-     true,
-     true,
 #if defined(PERNIX_BUILD_ARM64_SVE_SVE2_FUSION)
      &sve_sve2_compress_f32,
      &sve_sve2_compress_f64,
@@ -231,6 +203,13 @@ const FusionBackendDescriptor kFusionBackendDescriptors[] = {
 #endif
     },
 };
+
+#undef PERNIX_X86_AVX2_COMPILED
+#undef PERNIX_X86_AVX2_BMI2_COMPILED
+#undef PERNIX_X86_AVX512_VBMI_COMPILED
+#undef PERNIX_ARM64_NEON_COMPILED
+#undef PERNIX_ARM64_SVE_COMPILED
+#undef PERNIX_ARM64_SVE_SVE2_COMPILED
 }  // namespace
 
 const FusionBackendDescriptor* find_fusion_backend(const FusionBackend backend) noexcept {
@@ -240,13 +219,16 @@ const FusionBackendDescriptor* find_fusion_backend(const FusionBackend backend) 
     return nullptr;
 }
 
+std::span<const FusionBackendDescriptor> registered_fusion_backends() noexcept {
+    return {kFusionBackendDescriptors, std::size(kFusionBackendDescriptors)};
+}
+
 bool fusion_backend_available(const FusionBackend backend) noexcept {
     const auto* descriptor = find_fusion_backend(backend);
-    if (descriptor == nullptr || !descriptor->compiled || descriptor->compress_f32 == nullptr ||
+    if (descriptor == nullptr || !descriptor->capabilities.compiled || descriptor->compress_f32 == nullptr ||
         descriptor->compress_f64 == nullptr || descriptor->decompress_f32 == nullptr || descriptor->decompress_f64 == nullptr) {
         return false;
     }
-    const u32 detected = cpu_feature_mask(get_cached_cpu_features());
-    return (detected & descriptor->required_cpu_features) == descriptor->required_cpu_features;
+    return fusion_runtime_supported(*descriptor, get_cached_cpu_features());
 }
 }  // namespace pernix::internal::dispatch_registry

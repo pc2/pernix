@@ -421,9 +421,9 @@ TEST(Avx2StageTest, RegistryRequiresAvx2AndAdvertisesTypedOperations) {
     using namespace pernix::internal::dispatch_registry;
     const auto* descriptor = find_stage_backend(StageBackend::X86Avx2);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_EQ(descriptor->required_cpu_features, CpuAvx2);
+    EXPECT_EQ(descriptor->capabilities.common.required_cpu_features, CpuAvx2);
 #if defined(PERNIX_BUILD_X86_AVX2_STAGES)
-    EXPECT_TRUE(descriptor->compiled);
+    EXPECT_TRUE(descriptor->capabilities.common.compiled);
     EXPECT_TRUE(supports_stage_operation(*descriptor, StageQuantization, 32, 64, StageFloat32, true, true));
     EXPECT_TRUE(supports_stage_operation(*descriptor, StageDequantization, 1, 1024, StageRawU32, true, true));
     EXPECT_TRUE(supports_stage_operation(*descriptor, StagePacking, 12, 64, StageRawU32));
@@ -435,7 +435,7 @@ TEST(Avx2StageTest, RegistryRequiresAvx2AndAdvertisesTypedOperations) {
     avx2_only.avx2 = false;
     EXPECT_FALSE(stage_runtime_supported(*descriptor, avx2_only));
 #else
-    EXPECT_FALSE(descriptor->compiled);
+    EXPECT_FALSE(descriptor->capabilities.common.compiled);
 #endif
 }
 

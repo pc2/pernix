@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
@@ -96,7 +97,7 @@ FloatT pattern_value(const std::size_t index) {
 
 template <typename FloatT>
 void verify_fusion_matrix(const FusionBackendDescriptor& descriptor) {
-    ASSERT_TRUE(descriptor.compiled);
+    ASSERT_TRUE(descriptor.capabilities.compiled);
     ASSERT_TRUE(pernix::internal::dispatch_registry::fusion_backend_available(descriptor.backend));
     ASSERT_NE(descriptor.compress_f32, nullptr);
     ASSERT_NE(descriptor.compress_f64, nullptr);
@@ -236,16 +237,16 @@ TEST(X86FusionTest, DescriptorsReportStagePairsAndExactFeatureRequirements) {
     EXPECT_EQ(bmi2->pack_backend, StageBackend::X86Bmi2);
     EXPECT_EQ(bmi2->unpack_backend, StageBackend::X86Bmi2);
     EXPECT_EQ(bmi2->dequantize_backend, StageBackend::X86Avx2);
-    EXPECT_EQ(vbmi->required_cpu_features, CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi);
+    EXPECT_EQ(vbmi->capabilities.required_cpu_features, CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi);
     EXPECT_EQ(vbmi->quantize_backend, StageBackend::X86Avx512F);
     EXPECT_EQ(vbmi->pack_backend, StageBackend::X86Avx512VBMI);
     EXPECT_EQ(vbmi->unpack_backend, StageBackend::X86Avx512VBMI);
     EXPECT_EQ(vbmi->dequantize_backend, StageBackend::X86Avx512F);
-    EXPECT_TRUE(avx2->batch && avx2->thread_safe);
-    EXPECT_TRUE(bmi2->batch && bmi2->thread_safe);
-    EXPECT_EQ(avx2->min_bit_width, 1);
-    EXPECT_EQ(avx2->max_bit_width, 32);
-    EXPECT_EQ(avx2->block_size_mask, kSupportedBlockSizeMask);
+    EXPECT_TRUE(avx2->capabilities.batch && avx2->capabilities.thread_safe);
+    EXPECT_TRUE(bmi2->capabilities.batch && bmi2->capabilities.thread_safe);
+    EXPECT_EQ(avx2->capabilities.min_bit_width, 1);
+    EXPECT_EQ(avx2->capabilities.max_bit_width, 32);
+    EXPECT_EQ(avx2->capabilities.block_size_mask, kSupportedBlockSizeMask);
 }
 
 TEST(X86FusionTest, Avx2Avx2MatchesOracleForEveryWidthBlockSizeTypeAndSignMode) {
@@ -289,7 +290,7 @@ TEST(X86FusionTest, FusedNumericalStagesRespectAllFloatingPointRoundingModes) {
 TEST(X86FusionTest, Avx512PipelineReportsCpuFeatureFallbackOnNativeHost) {
     const auto* descriptor = find_fusion_backend(FusionBackend::X86Avx512FVbmi);
     ASSERT_NE(descriptor, nullptr);
-    if (!descriptor->compiled)
+    if (!descriptor->capabilities.compiled)
         GTEST_SKIP() << "AVX-512F/VBMI fusion was not compiled";
 
     constexpr std::size_t values = pernix::detail::BlockLayout<12, 64>::values;
@@ -417,6 +418,15 @@ TEST(X86FusionTest, CustomPoliciesAndUnsupportedPairsFallBackToStaged) {
     EXPECT_EQ(report.actual, pernix::PipelineStrategy::Staged);
     EXPECT_EQ(report.fallback, pernix::PipelineFallbackReason::CustomPolicy);
 
+    CountingQuantizationPolicy::calls = 0;
+    ASSERT_EQ(CustomPolicyPipeline::compress_blocks(input, 4.0F, actual, blocks, pernix::PipelineStrategy::Automatic,
+                                                    pernix::execution::Sequential{}, &report), PERNIX_STATUS_OK);
+    EXPECT_EQ(actual, expected);
+    EXPECT_GT(CountingQuantizationPolicy::calls, 0U);
+    EXPECT_EQ(report.requested, pernix::PipelineStrategy::Automatic);
+    EXPECT_EQ(report.actual, pernix::PipelineStrategy::Staged);
+    EXPECT_EQ(report.fallback, pernix::PipelineFallbackReason::None);
+
     using ScalarPipeline = pernix::Pipeline<pernix::backend::Scalar, 12, 64, f32>;
     ASSERT_EQ(ScalarPipeline::compress_blocks(input, 4.0F, actual, blocks, pernix::PipelineStrategy::Fused, &report), PERNIX_STATUS_OK);
     EXPECT_EQ(actual, expected);
@@ -437,4 +447,175 @@ TEST(X86FusionTest, PipelineStrategyRetainsSpanAndScaleValidation) {
     EXPECT_EQ(Avx2Bmi2Pipeline::compress(overlapping_input, 4.0F, overlapping_output, pernix::PipelineStrategy::Fused),
               PERNIX_STATUS_INVALID_ARGUMENT);
 }
+TEST(RuntimeFusionDispatcherTest, AutomaticResolutionReportsAndExecutesTheActualFusedImplementation) {
+    pernix::FusedPipelineDispatcher automatic;
+    const auto create_status = pernix::FusedPipelineDispatcher::create(pernix::FusedPipelineBackend::Automatic, automatic);
+    if (create_status == PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION) {
+        EXPECT_FALSE(automatic.configured());
+        GTEST_SKIP() << "no complete modern fused implementation was compiled for this target";
+    }
+    ASSERT_EQ(create_status, PERNIX_STATUS_OK);
+    EXPECT_TRUE(automatic.configured());
+    EXPECT_NE(automatic.implementation_name().size(), 0U);
+
+    const auto* expected_descriptor = static_cast<const FusionBackendDescriptor*>(nullptr);
+    for (const auto& descriptor : registered_fusion_backends()) {
+        if (fusion_backend_available(descriptor.backend) && descriptor.capabilities.compiled && descriptor.capabilities.batch &&
+            descriptor.capabilities.thread_safe &&
+            descriptor.capabilities.numerical_contract == NumericalContract::CanonicalModern &&
+            descriptor.compress_f32 != nullptr && descriptor.compress_f64 != nullptr &&
+            descriptor.decompress_f32 != nullptr && descriptor.decompress_f64 != nullptr) {
+            expected_descriptor = &descriptor;
+            break;
+        }
+    }
+    ASSERT_NE(expected_descriptor, nullptr);
+    EXPECT_EQ(automatic.implementation_name(), expected_descriptor->name);
+
+    constexpr u8 bits = 12;
+    constexpr u32 block_bytes = 64;
+    const std::size_t values = pernix::detail::elements_per_block(bits, block_bytes);
+    std::vector<f32> input(values);
+    for (std::size_t i = 0; i < values; ++i) input[i] = static_cast<f32>(static_cast<int>(i % 31U) - 15) / 4.0F;
+    std::vector<u8> expected(block_bytes), packed(block_bytes, 0xa5U);
+    ASSERT_TRUE(pernix::validation::compress_oracle<f32>(input, bits, block_bytes, 4.0F, expected));
+    pernix::FusedPipelineReport report{};
+    ASSERT_EQ(automatic.compress_blocks(bits, block_bytes, std::span<const f32>(input), 4.0F,
+                                         std::span<u8>(packed), 1, &report), PERNIX_STATUS_OK);
+    EXPECT_EQ(packed, expected);
+    EXPECT_EQ(report.requested_backend, pernix::FusedPipelineBackend::Automatic);
+    EXPECT_EQ(report.actual_backend, automatic.backend());
+    EXPECT_EQ(report.requested_strategy, pernix::PipelineStrategy::Fused);
+    EXPECT_EQ(report.actual_strategy, pernix::PipelineStrategy::Fused);
+    EXPECT_EQ(report.fallback, pernix::PipelineFallbackReason::None);
+
+    std::vector<f32> expected_decoded(values), actual_decoded(values);
+    ASSERT_TRUE(pernix::validation::dequantize_oracle<f32>(expected, bits, block_bytes, 1, 0.25F, true, expected_decoded));
+    ASSERT_EQ(automatic.decompress_blocks(bits, block_bytes, std::span<const u8>(packed), 0.25F,
+                                          std::span<f32>(actual_decoded), 1, true, &report), PERNIX_STATUS_OK);
+    EXPECT_EQ(actual_decoded, expected_decoded);
+    EXPECT_EQ(report.actual_backend, automatic.backend());
+}
+
+TEST(RuntimeFusionDispatcherTest, ExplicitSelectionRejectsUnavailableAndInvalidBackends) {
+    pernix::FusedPipelineDispatcher dispatcher;
+    const auto invalid = static_cast<pernix::FusedPipelineBackend>(255);
+    EXPECT_EQ(pernix::FusedPipelineDispatcher::create(invalid, dispatcher), PERNIX_STATUS_UNSUPPORTED_BACKEND);
+    EXPECT_FALSE(dispatcher.configured());
+
+    const auto* avx2 = find_fusion_backend(FusionBackend::X86Avx2Avx2);
+    ASSERT_NE(avx2, nullptr);
+    if (!avx2->capabilities.compiled || !fusion_backend_available(avx2->backend)) {
+        GTEST_SKIP() << "AVX2 fused pipeline is not available on this host";
+    }
+    ASSERT_EQ(pernix::FusedPipelineDispatcher::create(pernix::FusedPipelineBackend::AVX2, dispatcher), PERNIX_STATUS_OK);
+    EXPECT_EQ(dispatcher.backend(), pernix::FusedPipelineBackend::AVX2);
+    EXPECT_EQ(dispatcher.implementation_name(), avx2->name);
+
+    std::vector<f32> input(pernix::detail::elements_per_block(12, 64), 0.5F);
+    std::vector<u8> output(64, 0xa5U);
+    pernix::FusedPipelineReport report{};
+    EXPECT_EQ(dispatcher.compress_blocks(0, 64, std::span<const f32>(input), 1.0F,
+                                         std::span<u8>(output), 1, &report), PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH);
+    EXPECT_TRUE(std::all_of(output.begin(), output.end(), [](const u8 value) { return value == 0xa5U; }));
+    EXPECT_EQ(report.actual_backend, pernix::FusedPipelineBackend::AVX2);
+}
+
+TEST(RuntimeFusionDispatcherTest, ExplicitUnavailableBackendDoesNotReplaceExistingSelection) {
+    constexpr std::array choices{
+        std::pair{FusionBackend::X86Avx2Avx2, pernix::FusedPipelineBackend::AVX2},
+        std::pair{FusionBackend::X86Avx2Bmi2, pernix::FusedPipelineBackend::AVX2_BMI2},
+        std::pair{FusionBackend::X86Avx512FVbmi, pernix::FusedPipelineBackend::AVX512F_VBMI},
+        std::pair{FusionBackend::Arm64NeonNeon, pernix::FusedPipelineBackend::NEON},
+        std::pair{FusionBackend::Arm64SveSve, pernix::FusedPipelineBackend::SVE},
+        std::pair{FusionBackend::Arm64SveSve2, pernix::FusedPipelineBackend::SVE2},
+    };
+    pernix::FusedPipelineDispatcher selected;
+    const auto automatic_status =
+        pernix::FusedPipelineDispatcher::create(pernix::FusedPipelineBackend::Automatic, selected);
+    if (automatic_status != PERNIX_STATUS_OK) GTEST_SKIP() << "no fused implementation is available on this host";
+    const auto preserved_backend = selected.backend();
+
+    for (const auto& [internal_backend, public_backend] : choices) {
+        const auto* descriptor = find_fusion_backend(internal_backend);
+        ASSERT_NE(descriptor, nullptr);
+        if (descriptor->capabilities.compiled && fusion_backend_available(internal_backend)) continue;
+        EXPECT_EQ(pernix::FusedPipelineDispatcher::create(public_backend, selected), PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
+        EXPECT_TRUE(selected.configured());
+        EXPECT_EQ(selected.backend(), preserved_backend);
+        return;
+    }
+    GTEST_SKIP() << "all registered fusion backends are available; no unavailable request to exercise";
+}
+
+TEST(RuntimeFusionDispatcherTest, SyntheticCapabilitiesDoNotExecuteUnavailableInstructions) {
+    const auto features_for_mask = [](const u32 mask) {
+        pernix::internal::CpuFeatures features{};
+        features.avx2 = (mask & CpuAvx2) != 0;
+        features.bmi2 = (mask & CpuBmi2) != 0;
+        features.avx512f = (mask & CpuAvx512F) != 0;
+        features.avx512bw = (mask & CpuAvx512Bw) != 0;
+        features.avx512vbmi = (mask & CpuAvx512Vbmi) != 0;
+        features.neon = (mask & CpuNeon) != 0;
+        features.sve = (mask & CpuSve) != 0;
+        features.sve2 = (mask & CpuSve2) != 0;
+        return features;
+    };
+
+    // Synthetic descriptors let us exercise feature filtering for targets not
+    // compiled into this binary. The test only calls the pure capability
+    // predicate and never invokes an architecture-specific function pointer.
+    for (const auto& registered : registered_fusion_backends()) {
+        auto descriptor = registered;
+        descriptor.capabilities.compiled = true;
+        const auto all_required = features_for_mask(descriptor.capabilities.required_cpu_features);
+        EXPECT_TRUE(fusion_runtime_supported(descriptor, all_required)) << descriptor.name;
+
+        for (u32 feature = 1U; feature != 0U; feature <<= 1U) {
+            if ((descriptor.capabilities.required_cpu_features & feature) == 0) continue;
+            const auto missing_one = features_for_mask(descriptor.capabilities.required_cpu_features & ~feature);
+            EXPECT_FALSE(fusion_runtime_supported(descriptor, missing_one))
+                << descriptor.name << " must reject a missing feature bit " << feature;
+        }
+    }
+}
+
+TEST(ImplementationRegistryTest, ModernFusionDescriptorsMatchTheirStageAndRuntimeRequirements) {
+    constexpr std::array expected{
+        std::tuple{FusionBackend::X86Avx2Avx2, StageBackend::X86Avx2, StageBackend::X86Avx2,
+                   static_cast<u32>(CpuAvx2)},
+        std::tuple{FusionBackend::X86Avx2Bmi2, StageBackend::X86Avx2, StageBackend::X86Bmi2,
+                   static_cast<u32>(CpuAvx2 | CpuBmi2)},
+        std::tuple{FusionBackend::X86Avx512FVbmi, StageBackend::X86Avx512F, StageBackend::X86Avx512VBMI,
+                   static_cast<u32>(CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi)},
+        std::tuple{FusionBackend::Arm64NeonNeon, StageBackend::Arm64Neon, StageBackend::Arm64Neon,
+                   static_cast<u32>(CpuNeon)},
+        std::tuple{FusionBackend::Arm64SveSve, StageBackend::Arm64Sve, StageBackend::Arm64Sve, static_cast<u32>(CpuSve)},
+        std::tuple{FusionBackend::Arm64SveSve2, StageBackend::Arm64Sve, StageBackend::Arm64Sve2,
+                   static_cast<u32>(CpuSve | CpuSve2)},
+    };
+    const auto descriptors = registered_fusion_backends();
+    ASSERT_EQ(descriptors.size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& [backend, numerical, integer, features] = expected[i];
+        const auto& descriptor = descriptors[i];
+        EXPECT_EQ(descriptor.backend, backend);
+        EXPECT_EQ(descriptor.quantize_backend, numerical);
+        EXPECT_EQ(descriptor.dequantize_backend, numerical);
+        EXPECT_EQ(descriptor.pack_backend, integer);
+        EXPECT_EQ(descriptor.unpack_backend, integer);
+        EXPECT_EQ(descriptor.capabilities.required_cpu_features, features);
+        EXPECT_EQ(descriptor.operations_and_types, kRegisterFusionCapabilities);
+        EXPECT_EQ(descriptor.capabilities.min_bit_width, 1U);
+        EXPECT_EQ(descriptor.capabilities.max_bit_width, 32U);
+        EXPECT_EQ(descriptor.capabilities.block_size_mask, kSupportedBlockSizeMask);
+        EXPECT_EQ(descriptor.capabilities.numerical_contract, NumericalContract::CanonicalModern);
+        const bool has_all_kernels = descriptor.compress_f32 != nullptr && descriptor.compress_f64 != nullptr &&
+                                     descriptor.decompress_f32 != nullptr && descriptor.decompress_f64 != nullptr;
+        EXPECT_EQ(descriptor.capabilities.compiled, has_all_kernels);
+        EXPECT_TRUE(descriptor.capabilities.thread_safe);
+        EXPECT_TRUE(descriptor.capabilities.batch);
+    }
+}
+
 }  // namespace

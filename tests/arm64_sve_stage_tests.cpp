@@ -420,9 +420,9 @@ private:
 TEST_F(Arm64SveStageTest, RegistryAdvertisesAllIndependentStages) {
     const auto* descriptor = pernix::internal::dispatch_registry::find_stage_backend(StageBackend::Arm64Sve);
     ASSERT_NE(descriptor, nullptr);
-    EXPECT_TRUE(descriptor->compiled);
+    EXPECT_TRUE(descriptor->capabilities.common.compiled);
     EXPECT_TRUE(pernix::detail::backend_implementation<pernix::backend::SVE>::available());
-    EXPECT_EQ(descriptor->required_cpu_features, pernix::internal::dispatch_registry::CpuSve);
+    EXPECT_EQ(descriptor->capabilities.common.required_cpu_features, pernix::internal::dispatch_registry::CpuSve);
     pernix::internal::CpuFeatures sve_only{};
     sve_only.sve = true;
     EXPECT_TRUE(pernix::internal::dispatch_registry::stage_runtime_supported(*descriptor, sve_only));

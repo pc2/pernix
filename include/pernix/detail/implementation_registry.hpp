@@ -7,6 +7,7 @@
 
 #include <array>
 #include <initializer_list>
+#include <span>
 #include <string_view>
 #include <type_traits>
 
@@ -49,10 +50,28 @@ enum BackendCapability : u16 {
     CapabilityThreadSafe     = 1U << 11U,
 };
 
-struct CodecCapabilities {
+enum class NumericalContract : u8 {
+    CanonicalModern,
+    LegacyUnspecified,
+};
+
+// Shared configuration and execution facts for every registered CPU
+// implementation. Category-specific descriptors keep their own operation
+// masks and callbacks, while compile/runtime availability and layout limits
+// use this common representation.
+struct CapabilitySet {
+    u32 required_cpu_features;
+    bool compiled;
     u8 min_bit_width;
     u8 max_bit_width;
     u16 block_size_mask;
+    bool batch;
+    bool thread_safe;
+    NumericalContract numerical_contract = NumericalContract::CanonicalModern;
+};
+
+struct CodecCapabilities {
+    CapabilitySet common;
     u16 operations_and_types;
     std::array<u16, 33> compression_block_sizes_by_width;
     std::array<u16, 33> decompression_block_sizes_by_width;
@@ -104,7 +123,8 @@ constexpr bool avx2_compression_store_fits(const u8 bit_width, const u32 block_s
     return last_full_store_end <= block_size && tail_store_end <= block_size;
 }
 
-constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const u16 operations_and_types) noexcept {
+constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const u32 required_cpu_features,
+                                                     const u16 operations_and_types) noexcept {
     auto compress_masks   = all_width_block_masks(kSupportedBlockSizeMask);
     auto decompress_masks = all_width_block_masks(kSupportedBlockSizeMask);
     if (backend == Backend::X86Avx2) {
@@ -119,13 +139,16 @@ constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const
         }
     }
     const u8 maximum_width = backend == Backend::Fallback ? 32 : 24;
-    return {1, maximum_width, kSupportedBlockSizeMask, operations_and_types, compress_masks, decompress_masks};
+    CapabilitySet common{required_cpu_features, true, 1, maximum_width, kSupportedBlockSizeMask, true,
+                         (operations_and_types & CapabilityThreadSafe) != 0};
+    if (backend != Backend::Fallback) common.numerical_contract = NumericalContract::LegacyUnspecified;
+    return {common,
+            operations_and_types, compress_masks, decompress_masks};
 }
 
 struct BackendDescriptor {
     Backend backend;
     std::string_view name;
-    u32 required_cpu_features;
     CodecCapabilities capabilities;
     SelectBlockF32 compress_block_f32;
     SelectBlocksF32 compress_blocks_f32;
@@ -139,7 +162,7 @@ struct BackendDescriptor {
 
 #define PERNIX_BACKEND_DESCRIPTOR(BACKEND, PREFIX, NAME, FEATURES, CAPABILITIES)                                                          \
     BackendDescriptor {                                                                                                                   \
-        Backend::BACKEND, NAME, FEATURES, make_codec_capabilities(Backend::BACKEND, CAPABILITIES), &select_##PREFIX##_compress_block_f32, \
+        Backend::BACKEND, NAME, make_codec_capabilities(Backend::BACKEND, FEATURES, CAPABILITIES), &select_##PREFIX##_compress_block_f32,  \
             &select_##PREFIX##_compress_blocks_f32, &select_##PREFIX##_compress_block_f64, &select_##PREFIX##_compress_blocks_f64,        \
             &select_##PREFIX##_decompress_block_f32, &select_##PREFIX##_decompress_blocks_f32, &select_##PREFIX##_decompress_block_f64,   \
             &select_##PREFIX##_decompress_blocks_f64                                                                                      \
@@ -155,13 +178,15 @@ inline constexpr BackendDescriptor kBackendDescriptors[] = {
                               CpuAvx512F | CpuAvx512Dq | CpuAvx512Bw | CpuAvx512Vl | CpuAvx512Vbmi, kCodecCapabilities),
 #endif
 #if defined(PERNIX_BUILD_X86_BMI2)
+    // This retained complete codec uses AVX2 numerical kernels plus BMI2
+    // packing. The independent BMI2 stage above remains BMI2-only.
     PERNIX_BACKEND_DESCRIPTOR(X86Bmi2, bmi2, "x86-bmi2", CpuAvx2 | CpuBmi2, kCodecCapabilities),
 #endif
 #if defined(PERNIX_BUILD_X86_AVX2)
     PERNIX_BACKEND_DESCRIPTOR(X86Avx2, avx2, "x86-avx2", CpuAvx2, kCodecCapabilities),
 #endif
 #if defined(PERNIX_BUILD_ARM64_SVE2)
-    PERNIX_BACKEND_DESCRIPTOR(Arm64Sve, sve2, "arm64-sve2", CpuSve2, 0U),
+    PERNIX_BACKEND_DESCRIPTOR(Arm64Sve, sve2, "arm64-sve2", CpuSve | CpuSve2, 0U),
 #endif
 #if defined(PERNIX_BUILD_ARM64_NEON)
     PERNIX_BACKEND_DESCRIPTOR(Arm64Neon, neon, "arm64-neon", CpuNeon, kDecompressionCapabilities),
@@ -253,19 +278,19 @@ struct FusionBackendDescriptor {
     StageBackend pack_backend;
     StageBackend unpack_backend;
     StageBackend dequantize_backend;
-    u32 required_cpu_features;
-    bool compiled;
-    u8 min_bit_width;
-    u8 max_bit_width;
-    u16 block_size_mask;
+    CapabilitySet capabilities;
     u16 operations_and_types;
-    bool batch;
-    bool thread_safe;
     FusionCompressF32 compress_f32;
     FusionCompressF64 compress_f64;
     FusionDecompressF32 decompress_f32;
     FusionDecompressF64 decompress_f64;
 };
+
+constexpr bool fusion_runtime_supported(const FusionBackendDescriptor& descriptor, const CpuFeatures& features) noexcept {
+    const u32 detected = cpu_feature_mask(features);
+    return descriptor.capabilities.compiled && (detected & descriptor.capabilities.required_cpu_features) ==
+                                                     descriptor.capabilities.required_cpu_features;
+}
 
 inline constexpr u16 kRegisterFusionCapabilities = CapabilityF32 | CapabilityF64 | CapabilityCompression |
                                                    CapabilityDecompression | CapabilityBatch | CapabilitySignedValues |
@@ -273,27 +298,23 @@ inline constexpr u16 kRegisterFusionCapabilities = CapabilityF32 | CapabilityF64
 
 #if defined(PERNIX_BUILD_LIB) || defined(PERNIX_USE_COMPILED_LIB)
 PERNIX_API const FusionBackendDescriptor* find_fusion_backend(FusionBackend backend) noexcept;
+PERNIX_API std::span<const FusionBackendDescriptor> registered_fusion_backends() noexcept;
 PERNIX_API bool fusion_backend_available(FusionBackend backend) noexcept;
 #else
 inline const FusionBackendDescriptor* find_fusion_backend(FusionBackend) noexcept { return nullptr; }
+inline std::span<const FusionBackendDescriptor> registered_fusion_backends() noexcept { return {}; }
 inline bool fusion_backend_available(FusionBackend) noexcept { return false; }
 #endif
 
 struct StageCapabilities {
-    u8 min_bit_width;
-    u8 max_bit_width;
-    u16 block_size_mask;
+    CapabilitySet common;
     u8 operations;
     u8 value_representations;
-    bool batch;
-    bool thread_safe;
 };
 
 struct StageBackendDescriptor {
     StageBackend backend;
     std::string_view name;
-    u32 required_cpu_features;
-    bool compiled;
     StageCapabilities capabilities;
 };
 
@@ -314,57 +335,49 @@ inline constexpr u8 kSveStageValues = StageFloat32 | StageFloat64 | StageSignedI
 inline constexpr u8 kSve2StageOperations = StagePacking | StageUnpacking;
 inline constexpr u8 kSve2StageValues = StageSignedI32 | StageRawU32 | StagePackedBytes;
 
+constexpr StageCapabilities make_stage_capabilities(const u32 required_cpu_features, const bool compiled,
+                                                     const u8 operations, const u8 value_representations) noexcept {
+    return {{required_cpu_features, compiled, 1, 32, kSupportedBlockSizeMask, true, true}, operations, value_representations};
+}
+
 inline constexpr StageBackendDescriptor kStageBackendDescriptors[] = {
-    {StageBackend::Scalar, "scalar", 0U, true,
-     {1, 32, kSupportedBlockSizeMask, kScalarStageOperations, kScalarStageValues, true, true}},
+    {StageBackend::Scalar, "scalar", make_stage_capabilities(0U, true, kScalarStageOperations, kScalarStageValues)},
 #if defined(PERNIX_BUILD_X86_BMI2_STAGES)
-    {StageBackend::X86Bmi2, "x86-bmi2", CpuBmi2, true,
-     {1, 32, kSupportedBlockSizeMask, kBmi2StageOperations, kBmi2StageValues, true, true}},
+    {StageBackend::X86Bmi2, "x86-bmi2", make_stage_capabilities(CpuBmi2, true, kBmi2StageOperations, kBmi2StageValues)},
 #else
-    {StageBackend::X86Bmi2, "x86-bmi2", CpuBmi2, false,
-     {1, 32, kSupportedBlockSizeMask, kBmi2StageOperations, kBmi2StageValues, true, true}},
+    {StageBackend::X86Bmi2, "x86-bmi2", make_stage_capabilities(CpuBmi2, false, kBmi2StageOperations, kBmi2StageValues)},
 #endif
 #if defined(PERNIX_BUILD_X86_AVX2_STAGES)
-    {StageBackend::X86Avx2, "x86-avx2", CpuAvx2, true,
-     {1, 32, kSupportedBlockSizeMask, kAvx2StageOperations, kAvx2StageValues, true, true}},
+    {StageBackend::X86Avx2, "x86-avx2", make_stage_capabilities(CpuAvx2, true, kAvx2StageOperations, kAvx2StageValues)},
 #else
-    {StageBackend::X86Avx2, "x86-avx2", CpuAvx2, false,
-     {1, 32, kSupportedBlockSizeMask, kAvx2StageOperations, kAvx2StageValues, true, true}},
+    {StageBackend::X86Avx2, "x86-avx2", make_stage_capabilities(CpuAvx2, false, kAvx2StageOperations, kAvx2StageValues)},
 #endif
 #if defined(PERNIX_BUILD_X86_AVX512F_STAGES)
-    {StageBackend::X86Avx512F, "x86-avx512f", CpuAvx512F, true,
-     {1, 32, kSupportedBlockSizeMask, kAvx512FStageOperations, kAvx512FStageValues, true, true}},
+    {StageBackend::X86Avx512F, "x86-avx512f", make_stage_capabilities(CpuAvx512F, true, kAvx512FStageOperations, kAvx512FStageValues)},
 #else
-    {StageBackend::X86Avx512F, "x86-avx512f", CpuAvx512F, false,
-     {1, 32, kSupportedBlockSizeMask, kAvx512FStageOperations, kAvx512FStageValues, true, true}},
+    {StageBackend::X86Avx512F, "x86-avx512f", make_stage_capabilities(CpuAvx512F, false, kAvx512FStageOperations, kAvx512FStageValues)},
 #endif
 #if defined(PERNIX_BUILD_X86_AVX512VBMI_STAGES)
-    {StageBackend::X86Avx512VBMI, "x86-avx512vbmi", CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi, true,
-     {1, 32, kSupportedBlockSizeMask, kAvx512VBMIStageOperations, kAvx512VBMIStageValues, true, true}},
+    {StageBackend::X86Avx512VBMI, "x86-avx512vbmi",
+     make_stage_capabilities(CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi, true, kAvx512VBMIStageOperations, kAvx512VBMIStageValues)},
 #else
-    {StageBackend::X86Avx512VBMI, "x86-avx512vbmi", CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi, false,
-     {1, 32, kSupportedBlockSizeMask, kAvx512VBMIStageOperations, kAvx512VBMIStageValues, true, true}},
+    {StageBackend::X86Avx512VBMI, "x86-avx512vbmi",
+     make_stage_capabilities(CpuAvx512F | CpuAvx512Bw | CpuAvx512Vbmi, false, kAvx512VBMIStageOperations, kAvx512VBMIStageValues)},
 #endif
 #if defined(PERNIX_BUILD_ARM64_NEON_STAGES)
-    {StageBackend::Arm64Neon, "arm64-neon", CpuNeon, true,
-     {1, 32, kSupportedBlockSizeMask, kNeonStageOperations, kNeonStageValues, true, true}},
+    {StageBackend::Arm64Neon, "arm64-neon", make_stage_capabilities(CpuNeon, true, kNeonStageOperations, kNeonStageValues)},
 #else
-    {StageBackend::Arm64Neon, "arm64-neon", CpuNeon, false,
-     {1, 32, kSupportedBlockSizeMask, kNeonStageOperations, kNeonStageValues, true, true}},
+    {StageBackend::Arm64Neon, "arm64-neon", make_stage_capabilities(CpuNeon, false, kNeonStageOperations, kNeonStageValues)},
 #endif
 #if defined(PERNIX_BUILD_ARM64_SVE_STAGES)
-    {StageBackend::Arm64Sve, "arm64-sve", CpuSve, true,
-     {1, 32, kSupportedBlockSizeMask, kSveStageOperations, kSveStageValues, true, true}},
+    {StageBackend::Arm64Sve, "arm64-sve", make_stage_capabilities(CpuSve, true, kSveStageOperations, kSveStageValues)},
 #else
-    {StageBackend::Arm64Sve, "arm64-sve", CpuSve, false,
-     {1, 32, kSupportedBlockSizeMask, kSveStageOperations, kSveStageValues, true, true}},
+    {StageBackend::Arm64Sve, "arm64-sve", make_stage_capabilities(CpuSve, false, kSveStageOperations, kSveStageValues)},
 #endif
 #if defined(PERNIX_BUILD_ARM64_SVE2_STAGES)
-    {StageBackend::Arm64Sve2, "arm64-sve2", CpuSve | CpuSve2, true,
-     {1, 32, kSupportedBlockSizeMask, kSve2StageOperations, kSve2StageValues, true, true}},
+    {StageBackend::Arm64Sve2, "arm64-sve2", make_stage_capabilities(CpuSve | CpuSve2, true, kSve2StageOperations, kSve2StageValues)},
 #else
-    {StageBackend::Arm64Sve2, "arm64-sve2", CpuSve | CpuSve2, false,
-     {1, 32, kSupportedBlockSizeMask, kSve2StageOperations, kSve2StageValues, true, true}},
+    {StageBackend::Arm64Sve2, "arm64-sve2", make_stage_capabilities(CpuSve | CpuSve2, false, kSve2StageOperations, kSve2StageValues)},
 #endif
 };
 
@@ -380,12 +393,12 @@ constexpr const StageBackendDescriptor* find_stage_backend(const StageBackend ba
 constexpr bool supports_stage_operation(const StageBackendDescriptor& descriptor, const StageOperation operation,
                                         const u8 bit_width, const u32 block_size, const u8 value_representation,
                                         const bool batch = false, const bool parallel = false) noexcept {
-    if (!descriptor.compiled || bit_width < descriptor.capabilities.min_bit_width ||
-        bit_width > descriptor.capabilities.max_bit_width ||
-        (descriptor.capabilities.block_size_mask & block_size_bit(block_size)) == 0 ||
+    if (!descriptor.capabilities.common.compiled || bit_width < descriptor.capabilities.common.min_bit_width ||
+        bit_width > descriptor.capabilities.common.max_bit_width ||
+        (descriptor.capabilities.common.block_size_mask & block_size_bit(block_size)) == 0 ||
         (descriptor.capabilities.operations & static_cast<u8>(operation)) == 0 ||
         (descriptor.capabilities.value_representations & value_representation) != value_representation ||
-        (batch && !descriptor.capabilities.batch) || (parallel && !descriptor.capabilities.thread_safe)) {
+        (batch && !descriptor.capabilities.common.batch) || (parallel && !descriptor.capabilities.common.thread_safe)) {
         return false;
     }
     return true;
@@ -393,7 +406,8 @@ constexpr bool supports_stage_operation(const StageBackendDescriptor& descriptor
 
 constexpr bool stage_runtime_supported(const StageBackendDescriptor& descriptor, const CpuFeatures& features) noexcept {
     const u32 detected = cpu_feature_mask(features);
-    return descriptor.compiled && (detected & descriptor.required_cpu_features) == descriptor.required_cpu_features;
+    return descriptor.capabilities.common.compiled &&
+           (detected & descriptor.capabilities.common.required_cpu_features) == descriptor.capabilities.common.required_cpu_features;
 }
 
 inline bool stage_backend_available(const StageBackend backend) noexcept {
@@ -429,21 +443,18 @@ constexpr const BackendDescriptor* find_backend(const Backend backend) noexcept 
 constexpr bool supports(const BackendDescriptor& descriptor, const CpuFeatures& features) noexcept {
     const u32 detected             = cpu_feature_mask(features);
     const u16 required_operations  = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression | CapabilityBatch;
-    const bool runtime_supported   = (detected & descriptor.required_cpu_features) == descriptor.required_cpu_features;
+    const u32 required_features = descriptor.capabilities.common.required_cpu_features;
+    const bool runtime_supported   = descriptor.capabilities.common.compiled && (detected & required_features) == required_features;
     const bool operation_supported = (descriptor.capabilities.operations_and_types & required_operations) == required_operations;
     return runtime_supported && operation_supported;
 }
 
 constexpr bool supports_bit_width(const BackendDescriptor& descriptor, const u8 bit_width) noexcept {
-    return bit_width >= descriptor.capabilities.min_bit_width && bit_width <= descriptor.capabilities.max_bit_width;
+    return bit_width >= descriptor.capabilities.common.min_bit_width && bit_width <= descriptor.capabilities.common.max_bit_width;
 }
 
 constexpr bool supports_block_size(const BackendDescriptor& descriptor, const u32 block_size) noexcept {
-    if (block_size < 64 || block_size > 1024 || (block_size & (block_size - 1U)) != 0) {
-        return false;
-    }
-    const u32 bit = block_size == 64 ? 0U : (block_size == 128 ? 1U : (block_size == 256 ? 2U : (block_size == 512 ? 3U : 4U)));
-    return (descriptor.capabilities.block_size_mask & (1U << bit)) != 0;
+    return (descriptor.capabilities.common.block_size_mask & block_size_bit(block_size)) != 0;
 }
 
 constexpr bool supports_operation_block_size(const BackendDescriptor& descriptor, const bool compression, const u8 bit_width,
@@ -456,34 +467,47 @@ constexpr bool supports_operation_block_size(const BackendDescriptor& descriptor
     return (block_mask & block_size_bit(block_size)) != 0;
 }
 
+constexpr pernix_status resolve_codec_backend_for(const Backend requested, bool compression, u8 bit_width, u32 block_size,
+                                                    const CpuFeatures& features, Backend* resolved,
+                                                    bool validate_layout) noexcept;
+
 inline pernix_status resolve(const Backend requested, Backend* resolved) noexcept {
     if (resolved == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
 
-    const CpuFeatures features = get_cached_cpu_features();
+    return resolve_codec_backend_for(requested, true, 0, 0, get_cached_cpu_features(), resolved, false);
+}
+
+constexpr pernix_status resolve_codec_backend_for(const Backend requested, const bool compression,
+                                                    const u8 bit_width, const u32 block_size,
+                                                    const CpuFeatures& features, Backend* resolved,
+                                                    const bool validate_layout) noexcept {
+    if (resolved == nullptr) return PERNIX_STATUS_INVALID_ARGUMENT;
+    if (validate_layout && !detail::is_valid_bit_width(bit_width)) return PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH;
+    if (validate_layout && !detail::is_valid_block_size(block_size)) return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
+
+    const auto eligible = [&](const Backend candidate) constexpr {
+        const BackendDescriptor* descriptor = find_backend(candidate);
+        return descriptor != nullptr && supports(*descriptor, features) &&
+               (requested != Backend::Auto ||
+                descriptor->capabilities.common.numerical_contract == NumericalContract::CanonicalModern) &&
+               (!validate_layout || supports_operation_block_size(*descriptor, compression, bit_width, block_size));
+    };
     if (requested == Backend::Auto) {
-        constexpr Backend priority[] = {
-            Backend::X86Avx512Vbmi, Backend::X86Bmi2, Backend::X86Avx2, Backend::Arm64Sve, Backend::Arm64Neon, Backend::Fallback,
-        };
-        for (const Backend candidate : priority) {
-            const BackendDescriptor* descriptor = find_backend(candidate);
-            if (descriptor != nullptr && supports(*descriptor, features)) {
-                *resolved = candidate;
-                return PERNIX_STATUS_OK;
-            }
+        // The legacy complete-codec interface can automatically select only
+        // implementations with the canonical numerical contract. Scalar is
+        // the one implementation whose contract is established for all
+        // inputs; legacy ISA kernels remain available through explicit IDs.
+        constexpr Backend candidate = Backend::Fallback;
+        if (eligible(candidate)) {
+            *resolved = candidate;
+            return PERNIX_STATUS_OK;
         }
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
-
-    if (!is_known_backend(requested)) {
-        return PERNIX_STATUS_UNSUPPORTED_BACKEND;
-    }
-    const BackendDescriptor* descriptor = find_backend(requested);
-    if (descriptor == nullptr || !supports(*descriptor, features)) {
-        return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
-    }
-
+    if (!is_known_backend(requested)) return PERNIX_STATUS_UNSUPPORTED_BACKEND;
+    if (!eligible(requested)) return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     *resolved = requested;
     return PERNIX_STATUS_OK;
 }
@@ -557,7 +581,7 @@ PERNIX_DISPATCH_LINKAGE pernix_status resolve_backend(const Backend requested, B
 
 PERNIX_DISPATCH_LINKAGE bool dispatch_registry::thread_safe(const Backend backend) noexcept {
     const auto* descriptor = dispatch_registry::find_backend(backend);
-    return descriptor && (descriptor->capabilities.operations_and_types & dispatch_registry::CapabilityThreadSafe) != 0;
+    return descriptor && descriptor->capabilities.common.thread_safe;
 }
 
 PERNIX_DISPATCH_LINKAGE pernix_status dispatch_registry::resolve_codec_backend(const Backend requested, const bool compression,
@@ -566,39 +590,8 @@ PERNIX_DISPATCH_LINKAGE pernix_status dispatch_registry::resolve_codec_backend(c
     if (resolved == nullptr) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
     }
-    if (!detail::is_valid_bit_width(bit_width)) {
-        return PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH;
-    }
-    if (!detail::is_valid_block_size(block_size)) {
-        return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
-    }
-
-    const CpuFeatures features = get_cached_cpu_features();
-    if (requested == Backend::Auto) {
-        constexpr Backend priority[] = {
-            Backend::X86Avx512Vbmi, Backend::X86Bmi2, Backend::X86Avx2, Backend::Arm64Sve, Backend::Arm64Neon, Backend::Fallback,
-        };
-        for (const Backend candidate : priority) {
-            const dispatch_registry::BackendDescriptor* descriptor = dispatch_registry::find_backend(candidate);
-            if (descriptor != nullptr && dispatch_registry::supports(*descriptor, features) &&
-                dispatch_registry::supports_operation_block_size(*descriptor, compression, bit_width, block_size)) {
-                *resolved = candidate;
-                return PERNIX_STATUS_OK;
-            }
-        }
-        return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
-    }
-
-    if (!dispatch_registry::is_known_backend(requested)) {
-        return PERNIX_STATUS_UNSUPPORTED_BACKEND;
-    }
-    const dispatch_registry::BackendDescriptor* descriptor = dispatch_registry::find_backend(requested);
-    if (descriptor == nullptr || !dispatch_registry::supports(*descriptor, features) ||
-        !dispatch_registry::supports_operation_block_size(*descriptor, compression, bit_width, block_size)) {
-        return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
-    }
-    *resolved = requested;
-    return PERNIX_STATUS_OK;
+    return dispatch_registry::resolve_codec_backend_for(requested, compression, bit_width, block_size,
+                                                        get_cached_cpu_features(), resolved, true);
 }
 
 PERNIX_DISPATCH_LINKAGE Kernel<KernelBlockF32Func> select_compress_block_f32(const Backend backend, const u8 bit_width,

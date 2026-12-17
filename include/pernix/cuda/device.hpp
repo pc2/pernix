@@ -39,6 +39,11 @@ enum class RoundingMode : unsigned char {
     TowardZero,
 };
 
+enum class PipelineStrategy : unsigned char {
+    Staged,
+    Fused,
+};
+
 // Non-owning device memory. The pointer must refer to a live, device-accessible
 // allocation associated with the selected device for the queued operation's lifetime.
 // Input, output, and workspace ranges must not overlap unless an operation says otherwise.
@@ -123,6 +128,14 @@ namespace detail {
 [[nodiscard]] Status decompress_f64(const std::uint8_t*, std::size_t, double, double*, std::uint32_t*,
                                     std::size_t, unsigned, unsigned, bool, RoundingMode,
                                     const Execution&) noexcept;
+[[nodiscard]] Status compress_fused_f32(const float*, std::size_t, float, std::uint8_t*, std::size_t,
+                                        unsigned, unsigned, RoundingMode, const Execution&) noexcept;
+[[nodiscard]] Status compress_fused_f64(const double*, std::size_t, double, std::uint8_t*, std::size_t,
+                                        unsigned, unsigned, RoundingMode, const Execution&) noexcept;
+[[nodiscard]] Status decompress_fused_f32(const std::uint8_t*, std::size_t, float, float*, unsigned,
+                                          unsigned, bool, RoundingMode, const Execution&) noexcept;
+[[nodiscard]] Status decompress_fused_f64(const std::uint8_t*, std::size_t, double, double*, unsigned,
+                                          unsigned, bool, RoundingMode, const Execution&) noexcept;
 }  // namespace detail
 }  // namespace pernix::cuda
 

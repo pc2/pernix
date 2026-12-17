@@ -61,6 +61,12 @@ unsigned grid_size(const std::size_t count) noexcept {
     return static_cast<unsigned>(std::min<std::size_t>(needed, max_grid_x));
 }
 
+unsigned grid_size_warps(const std::size_t warp_tasks) noexcept {
+    constexpr std::size_t warps_per_block = threads_per_block / 32U;
+    const auto needed = warp_tasks / warps_per_block + (warp_tasks % warps_per_block != 0 ? 1U : 0U);
+    return static_cast<unsigned>(std::min<std::size_t>(needed, max_grid_x));
+}
+
 Status launch_status() noexcept {
     // Peek leaves the caller's CUDA last-error state intact. A prior asynchronous
     // failure can therefore also be reported here; completion errors are reported
@@ -195,44 +201,190 @@ __host__ __device__ constexpr std::uint64_t low_mask(const unsigned width) {
     return ::pernix::detail::codec_contract::raw_mask(width);
 }
 
+template <typename InT>
+struct RawInputReader {
+    const InT* input;
+    std::size_t base;
+
+    __device__ std::uint32_t operator()(const std::size_t local_index) const {
+        return static_cast<std::uint32_t>(input[base + local_index]);
+    }
+};
+
+template <typename FloatT, unsigned Bits>
+struct QuantizedInputReader {
+    const FloatT* input;
+    std::size_t base;
+    FloatT inverse_scale;
+    RoundingMode rounding;
+
+    __device__ std::uint32_t operator()(const std::size_t local_index) const {
+        return static_cast<std::uint32_t>(quantize_value<FloatT, Bits>(input[base + local_index], inverse_scale, rounding));
+    }
+};
+
+template <unsigned Bits, typename Reader>
+__device__ std::uint32_t assemble_output_word(const Reader reader, const std::size_t values_per_block,
+                                              const std::size_t local_word) {
+    const std::uint64_t word_begin = static_cast<std::uint64_t>(local_word) * 32U;
+    const std::uint64_t word_end = word_begin + 32U;
+    const std::uint64_t valid_end = static_cast<std::uint64_t>(values_per_block) * Bits;
+    const std::uint64_t first_value = word_begin / Bits;
+    constexpr unsigned max_intersecting_fields = (Bits + 30U) / Bits + 1U;
+    std::uint32_t assembled = 0;
+
+    // Include a partially overlapping first field: an unaligned 32-bit word can
+    // intersect one more field than ceil(32 / Bits).
+    for (unsigned part = 0; part < max_intersecting_fields; ++part) {
+        const std::uint64_t value_index = first_value + part;
+        if (value_index >= values_per_block) break;
+        const std::uint64_t field_begin = value_index * Bits;
+        const std::uint64_t field_end = field_begin + Bits;
+        const std::uint64_t overlap_begin = field_begin > word_begin ? field_begin : word_begin;
+        std::uint64_t overlap_end = field_end < word_end ? field_end : word_end;
+        if (overlap_end > valid_end) overlap_end = valid_end;
+        if (overlap_end <= overlap_begin) continue;
+
+        const std::uint32_t raw = reader(static_cast<std::size_t>(value_index));
+        const unsigned source_shift = static_cast<unsigned>(overlap_begin - field_begin);
+        const unsigned fragment_bits = static_cast<unsigned>(overlap_end - overlap_begin);
+        const std::uint32_t fragment = static_cast<std::uint32_t>(
+            (static_cast<std::uint64_t>(raw) >> source_shift) & low_mask(fragment_bits));
+        assembled |= fragment << static_cast<unsigned>(overlap_begin - word_begin);
+    }
+    return assembled;
+}
+
+__device__ void store_output_word(std::uint8_t* output, std::size_t byte_offset,
+                                  std::uint32_t word, bool aligned_output);
+
+__device__ void store_output_word(std::uint8_t* output, const std::size_t byte_offset,
+                                  const std::uint32_t word, const bool aligned_output) {
+    if (aligned_output) {
+        reinterpret_cast<std::uint32_t*>(output)[byte_offset / sizeof(std::uint32_t)] = word;
+    } else {
+        output[byte_offset + 0U] = static_cast<std::uint8_t>(word);
+        output[byte_offset + 1U] = static_cast<std::uint8_t>(word >> 8U);
+        output[byte_offset + 2U] = static_cast<std::uint8_t>(word >> 16U);
+        output[byte_offset + 3U] = static_cast<std::uint8_t>(word >> 24U);
+    }
+}
+
 template <unsigned Bits, typename InT>
 __global__ void pack_kernel(const InT* input, std::size_t values_per_block, std::uint8_t* output,
-                            std::size_t block_bytes, std::size_t blocks, std::size_t total_words) {
+                            std::size_t block_bytes, std::size_t total_words, bool aligned_output) {
     std::size_t word_index = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
     const std::size_t words_per_codec = block_bytes / sizeof(std::uint32_t);
     while (word_index < total_words) {
         const std::size_t codec = word_index / words_per_codec;
         const std::size_t local_word = word_index - codec * words_per_codec;
-        const std::uint64_t word_begin = static_cast<std::uint64_t>(local_word) * 32U;
-        const std::uint64_t word_end = word_begin + 32U;
-        const std::uint64_t valid_end = static_cast<std::uint64_t>(values_per_block) * Bits;
-        std::uint64_t assembled = 0;
-        std::uint64_t value_index = word_begin / Bits;
-        std::uint64_t field_begin = value_index * Bits;
-        while (value_index < values_per_block && field_begin < word_end && field_begin < valid_end) {
-            const std::uint64_t field_end = field_begin + Bits;
-            const std::uint64_t overlap_begin = field_begin > word_begin ? field_begin : word_begin;
-            std::uint64_t overlap_end = field_end < word_end ? field_end : word_end;
-            if (overlap_end > valid_end) overlap_end = valid_end;
-            if (overlap_end > overlap_begin) {
-                const std::uint32_t raw = static_cast<std::uint32_t>(input[codec * values_per_block + value_index]);
-                const unsigned source_shift = static_cast<unsigned>(overlap_begin - field_begin);
-                const unsigned fragment_bits = static_cast<unsigned>(overlap_end - overlap_begin);
-                const std::uint64_t fragment = (static_cast<std::uint64_t>(raw) >> source_shift) & low_mask(fragment_bits);
-                assembled |= fragment << static_cast<unsigned>(overlap_begin - word_begin);
-            }
-            ++value_index;
-            field_begin += Bits;
-        }
-        const auto output_offset = codec * block_bytes + local_word * sizeof(std::uint32_t);
-        const auto word = static_cast<std::uint32_t>(assembled);
-        output[output_offset + 0U] = static_cast<std::uint8_t>(word);
-        output[output_offset + 1U] = static_cast<std::uint8_t>(word >> 8U);
-        output[output_offset + 2U] = static_cast<std::uint8_t>(word >> 16U);
-        output[output_offset + 3U] = static_cast<std::uint8_t>(word >> 24U);
+        const auto reader = RawInputReader<InT>{input, codec * values_per_block};
+        const auto word = assemble_output_word<Bits>(reader, values_per_block, local_word);
+        store_output_word(output, codec * block_bytes + local_word * sizeof(std::uint32_t), word, aligned_output);
         if (stride > static_cast<std::size_t>(-1) - word_index) break;
         word_index += stride;
+    }
+}
+
+template <unsigned Bits, typename FloatT>
+__global__ void fused_compress_kernel(const FloatT* input, FloatT inverse_scale, RoundingMode rounding,
+                                      std::size_t values_per_block, std::uint8_t* output,
+                                      std::size_t block_bytes, std::size_t total_words, bool aligned_output) {
+    std::size_t word_index = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+    const std::size_t words_per_codec = block_bytes / sizeof(std::uint32_t);
+    while (word_index < total_words) {
+        const std::size_t codec = word_index / words_per_codec;
+        const std::size_t local_word = word_index - codec * words_per_codec;
+        const auto reader = QuantizedInputReader<FloatT, Bits>{input, codec * values_per_block, inverse_scale, rounding};
+        const auto word = assemble_output_word<Bits>(reader, values_per_block, local_word);
+        store_output_word(output, codec * block_bytes + local_word * sizeof(std::uint32_t), word, aligned_output);
+        if (stride > static_cast<std::size_t>(-1) - word_index) break;
+        word_index += stride;
+    }
+}
+
+template <unsigned Bits>
+__device__ std::uint32_t extract_field(const std::uint8_t* input, const std::size_t local_index) {
+    if constexpr (Bits == 8) {
+        return input[local_index];
+    } else if constexpr (Bits == 16) {
+        const std::size_t offset = local_index * 2U;
+        return static_cast<std::uint32_t>(input[offset]) |
+               (static_cast<std::uint32_t>(input[offset + 1U]) << 8U);
+    } else if constexpr (Bits == 24) {
+        const std::size_t offset = local_index * 3U;
+        return static_cast<std::uint32_t>(input[offset]) |
+               (static_cast<std::uint32_t>(input[offset + 1U]) << 8U) |
+               (static_cast<std::uint32_t>(input[offset + 2U]) << 16U);
+    } else if constexpr (Bits == 32) {
+        const std::size_t offset = local_index * 4U;
+        return static_cast<std::uint32_t>(input[offset]) |
+               (static_cast<std::uint32_t>(input[offset + 1U]) << 8U) |
+               (static_cast<std::uint32_t>(input[offset + 2U]) << 16U) |
+               (static_cast<std::uint32_t>(input[offset + 3U]) << 24U);
+    }
+    const std::size_t bit_position = local_index * Bits;
+    const std::size_t byte_position = bit_position / 8U;
+    const unsigned bit_shift = static_cast<unsigned>(bit_position % 8U);
+    const unsigned byte_count = (bit_shift + Bits + 7U) / 8U;
+    std::uint64_t window = 0;
+    // Every local index is below floor(block_bytes * 8 / Bits), so this exact
+    // field window is wholly within its codec block, including the final value.
+    for (unsigned byte = 0; byte < byte_count; ++byte)
+        window |= static_cast<std::uint64_t>(input[byte_position + byte]) << (byte * 8U);
+    return static_cast<std::uint32_t>((window >> bit_shift) & low_mask(Bits));
+}
+
+template <typename InT>
+__global__ void pack_binary_warp_kernel(const InT* input, const std::size_t values_per_block,
+                                       std::uint8_t* output, const std::size_t block_bytes,
+                                       const std::size_t groups_per_codec, const std::size_t total_groups,
+                                       const bool aligned_output) {
+    const std::size_t warp_index = static_cast<std::size_t>(blockIdx.x) * (blockDim.x / 32U) + threadIdx.x / 32U;
+    const std::size_t warp_stride = static_cast<std::size_t>(gridDim.x) * (blockDim.x / 32U);
+    const unsigned lane = threadIdx.x & 31U;
+    for (std::size_t task = warp_index; task < total_groups; task += warp_stride) {
+        const std::size_t codec = task / groups_per_codec;
+        const std::size_t group = task - codec * groups_per_codec;
+        const std::size_t local_base = group * 32U;
+        const unsigned active = static_cast<unsigned>(
+            values_per_block - local_base < 32U ? values_per_block - local_base : 32U);
+        const std::uint32_t raw = lane < active
+            ? static_cast<std::uint32_t>(input[codec * values_per_block + local_base + lane]) : 0U;
+        const auto packed = __ballot_sync(0xffffffffU, (raw & 1U) != 0U);
+        if (lane == 0U)
+            store_output_word(output, codec * block_bytes + group * sizeof(std::uint32_t), packed, aligned_output);
+        if (warp_stride > static_cast<std::size_t>(-1) - task) break;
+    }
+}
+
+template <typename FloatT>
+__global__ void fused_compress_binary_warp_kernel(const FloatT* input, const FloatT inverse_scale,
+                                                  const RoundingMode rounding,
+                                                  const std::size_t values_per_block, std::uint8_t* output,
+                                                  const std::size_t block_bytes,
+                                                  const std::size_t groups_per_codec,
+                                                  const std::size_t total_groups,
+                                                  const bool aligned_output) {
+    const std::size_t warp_index = static_cast<std::size_t>(blockIdx.x) * (blockDim.x / 32U) + threadIdx.x / 32U;
+    const std::size_t warp_stride = static_cast<std::size_t>(gridDim.x) * (blockDim.x / 32U);
+    const unsigned lane = threadIdx.x & 31U;
+    for (std::size_t task = warp_index; task < total_groups; task += warp_stride) {
+        const std::size_t codec = task / groups_per_codec;
+        const std::size_t group = task - codec * groups_per_codec;
+        const std::size_t local_base = group * 32U;
+        const unsigned active = static_cast<unsigned>(
+            values_per_block - local_base < 32U ? values_per_block - local_base : 32U);
+        const std::uint32_t quantized = lane < active
+            ? static_cast<std::uint32_t>(quantize_value<FloatT, 1>(
+                  input[codec * values_per_block + local_base + lane], inverse_scale, rounding))
+            : 0U;
+        const auto packed = __ballot_sync(0xffffffffU, (quantized & 1U) != 0U);
+        if (lane == 0U)
+            store_output_word(output, codec * block_bytes + group * sizeof(std::uint32_t), packed, aligned_output);
+        if (warp_stride > static_cast<std::size_t>(-1) - task) break;
     }
 }
 
@@ -245,19 +397,28 @@ __global__ void unpack_kernel(const std::uint8_t* input, std::size_t block_bytes
     while (index < count) {
         const std::size_t codec = index / values_per_block;
         const std::size_t local = index - codec * values_per_block;
-        const std::size_t bit_position = local * Bits;
-        const std::size_t byte_position = bit_position / 8U;
-        const unsigned bit_shift = static_cast<unsigned>(bit_position % 8U);
-        const unsigned byte_count = (bit_shift + Bits + 7U) / 8U;
-        const std::uint8_t* source = input + codec * block_bytes + byte_position;
-        std::uint64_t window = 0;
-        for (unsigned byte = 0; byte < byte_count; ++byte)
-            window |= static_cast<std::uint64_t>(source[byte]) << (byte * 8U);
-        output[index] = static_cast<std::uint32_t>((window >> bit_shift) & low_mask(Bits));
+        const std::uint8_t* source = input + codec * block_bytes;
+        output[index] = extract_field<Bits>(source, local);
         if (stride > static_cast<std::size_t>(-1) - index) break;
         index += stride;
     }
     (void)blocks;
+}
+
+template <unsigned Bits, typename FloatT>
+__global__ void fused_decompress_kernel(const std::uint8_t* input, FloatT scale, bool signed_values,
+                                        RoundingMode rounding, FloatT* output, std::size_t block_bytes,
+                                        std::size_t values_per_block, std::size_t count) {
+    std::size_t index = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+    while (index < count) {
+        const std::size_t codec = index / values_per_block;
+        const std::size_t local = index - codec * values_per_block;
+        const auto raw = extract_field<Bits>(input + codec * block_bytes, local);
+        output[index] = dequantize_value<FloatT>(raw, signed_values, Bits, scale, rounding);
+        if (stride > static_cast<std::size_t>(-1) - index) break;
+        index += stride;
+    }
 }
 
 template <unsigned Bits, typename T>
@@ -316,10 +477,102 @@ Status launch_pack(const InT* input, std::size_t count, std::uint8_t* output, un
     if (count == 0) return {};
     const std::size_t per_block = codec_values_per_block(Bits, block_bytes);
     const std::size_t blocks = count / per_block;
-    const std::size_t total_words = blocks * (block_bytes / sizeof(std::uint32_t));
-    pack_kernel<Bits, InT><<<grid_size(total_words), threads_per_block, 0, execution.stream()>>>(
-        input, per_block, output, block_bytes, blocks, total_words);
+    const bool aligned_output = (reinterpret_cast<std::uintptr_t>(output) % alignof(std::uint32_t)) == 0;
+    if constexpr (Bits == 1) {
+        const std::size_t groups_per_codec = per_block / 32U + (per_block % 32U != 0U ? 1U : 0U);
+        const std::size_t total_groups = blocks * groups_per_codec;
+        pack_binary_warp_kernel<InT><<<grid_size_warps(total_groups), threads_per_block, 0, execution.stream()>>>(
+            input, per_block, output, block_bytes, groups_per_codec, total_groups, aligned_output);
+    } else {
+        const std::size_t words_per_codec = block_bytes / sizeof(std::uint32_t);
+        const std::size_t total_words = blocks * words_per_codec;
+        pack_kernel<Bits, InT><<<grid_size(total_words), threads_per_block, 0, execution.stream()>>>(
+            input, per_block, output, block_bytes, total_words, aligned_output);
+    }
     return launch_status();
+}
+
+template <unsigned Bits, typename FloatT>
+Status launch_fused_compress(const FloatT* input, const std::size_t count, const FloatT inverse_scale,
+                             std::uint8_t* output, const unsigned block_bytes, const RoundingMode rounding,
+                             const Execution& execution) noexcept {
+    if (count == 0) return {};
+    const std::size_t per_block = codec_values_per_block(Bits, block_bytes);
+    const std::size_t blocks = count / per_block;
+    const bool aligned_output = (reinterpret_cast<std::uintptr_t>(output) % alignof(std::uint32_t)) == 0;
+    if constexpr (Bits == 1) {
+        const std::size_t groups_per_codec = per_block / 32U + (per_block % 32U != 0U ? 1U : 0U);
+        const std::size_t total_groups = blocks * groups_per_codec;
+        fused_compress_binary_warp_kernel<FloatT><<<grid_size_warps(total_groups), threads_per_block, 0, execution.stream()>>>(
+            input, inverse_scale, rounding, per_block, output, block_bytes,
+            groups_per_codec, total_groups, aligned_output);
+    } else {
+        const std::size_t words_per_codec = block_bytes / sizeof(std::uint32_t);
+        const std::size_t total_words = blocks * words_per_codec;
+        fused_compress_kernel<Bits, FloatT><<<grid_size(total_words), threads_per_block, 0, execution.stream()>>>(
+            input, inverse_scale, rounding, per_block, output, block_bytes, total_words, aligned_output);
+    }
+    return launch_status();
+}
+
+template <typename FloatT>
+Status dispatch_fused_compress(const unsigned bits, const FloatT* input, const std::size_t count,
+                               const FloatT inverse_scale, std::uint8_t* output, const unsigned block_bytes,
+                               const RoundingMode rounding, const Execution& execution) noexcept {
+#define PERNIX_FUSED_COMPRESS_CASE(Bits) \
+    case Bits: return launch_fused_compress<Bits, FloatT>(input, count, inverse_scale, output, block_bytes, rounding, execution)
+    switch (bits) {
+        PERNIX_FUSED_COMPRESS_CASE(1); PERNIX_FUSED_COMPRESS_CASE(2); PERNIX_FUSED_COMPRESS_CASE(3);
+        PERNIX_FUSED_COMPRESS_CASE(4); PERNIX_FUSED_COMPRESS_CASE(5); PERNIX_FUSED_COMPRESS_CASE(6);
+        PERNIX_FUSED_COMPRESS_CASE(7); PERNIX_FUSED_COMPRESS_CASE(8); PERNIX_FUSED_COMPRESS_CASE(9);
+        PERNIX_FUSED_COMPRESS_CASE(10); PERNIX_FUSED_COMPRESS_CASE(11); PERNIX_FUSED_COMPRESS_CASE(12);
+        PERNIX_FUSED_COMPRESS_CASE(13); PERNIX_FUSED_COMPRESS_CASE(14); PERNIX_FUSED_COMPRESS_CASE(15);
+        PERNIX_FUSED_COMPRESS_CASE(16); PERNIX_FUSED_COMPRESS_CASE(17); PERNIX_FUSED_COMPRESS_CASE(18);
+        PERNIX_FUSED_COMPRESS_CASE(19); PERNIX_FUSED_COMPRESS_CASE(20); PERNIX_FUSED_COMPRESS_CASE(21);
+        PERNIX_FUSED_COMPRESS_CASE(22); PERNIX_FUSED_COMPRESS_CASE(23); PERNIX_FUSED_COMPRESS_CASE(24);
+        PERNIX_FUSED_COMPRESS_CASE(25); PERNIX_FUSED_COMPRESS_CASE(26); PERNIX_FUSED_COMPRESS_CASE(27);
+        PERNIX_FUSED_COMPRESS_CASE(28); PERNIX_FUSED_COMPRESS_CASE(29); PERNIX_FUSED_COMPRESS_CASE(30);
+        PERNIX_FUSED_COMPRESS_CASE(31); PERNIX_FUSED_COMPRESS_CASE(32);
+        default: return {StatusCode::UnsupportedBitWidth, cudaSuccess};
+    }
+#undef PERNIX_FUSED_COMPRESS_CASE
+}
+
+template <unsigned Bits, typename FloatT>
+Status launch_fused_decompress(const std::uint8_t* input, const std::size_t packed_bytes, const FloatT scale,
+                               FloatT* output, const unsigned block_bytes, const bool signed_values,
+                               const RoundingMode rounding, const Execution& execution) noexcept {
+    if (packed_bytes == 0) return {};
+    const std::size_t blocks = packed_bytes / block_bytes;
+    const std::size_t per_block = codec_values_per_block(Bits, block_bytes);
+    const std::size_t count = blocks * per_block;
+    fused_decompress_kernel<Bits, FloatT><<<grid_size(count), threads_per_block, 0, execution.stream()>>>(
+        input, scale, signed_values, rounding, output, block_bytes, per_block, count);
+    return launch_status();
+}
+
+template <typename FloatT>
+Status dispatch_fused_decompress(const unsigned bits, const std::uint8_t* input, const std::size_t packed_bytes,
+                                 const FloatT scale, FloatT* output, const unsigned block_bytes,
+                                 const bool signed_values, const RoundingMode rounding,
+                                 const Execution& execution) noexcept {
+#define PERNIX_FUSED_DECOMPRESS_CASE(Bits) \
+    case Bits: return launch_fused_decompress<Bits, FloatT>(input, packed_bytes, scale, output, block_bytes, signed_values, rounding, execution)
+    switch (bits) {
+        PERNIX_FUSED_DECOMPRESS_CASE(1); PERNIX_FUSED_DECOMPRESS_CASE(2); PERNIX_FUSED_DECOMPRESS_CASE(3);
+        PERNIX_FUSED_DECOMPRESS_CASE(4); PERNIX_FUSED_DECOMPRESS_CASE(5); PERNIX_FUSED_DECOMPRESS_CASE(6);
+        PERNIX_FUSED_DECOMPRESS_CASE(7); PERNIX_FUSED_DECOMPRESS_CASE(8); PERNIX_FUSED_DECOMPRESS_CASE(9);
+        PERNIX_FUSED_DECOMPRESS_CASE(10); PERNIX_FUSED_DECOMPRESS_CASE(11); PERNIX_FUSED_DECOMPRESS_CASE(12);
+        PERNIX_FUSED_DECOMPRESS_CASE(13); PERNIX_FUSED_DECOMPRESS_CASE(14); PERNIX_FUSED_DECOMPRESS_CASE(15);
+        PERNIX_FUSED_DECOMPRESS_CASE(16); PERNIX_FUSED_DECOMPRESS_CASE(17); PERNIX_FUSED_DECOMPRESS_CASE(18);
+        PERNIX_FUSED_DECOMPRESS_CASE(19); PERNIX_FUSED_DECOMPRESS_CASE(20); PERNIX_FUSED_DECOMPRESS_CASE(21);
+        PERNIX_FUSED_DECOMPRESS_CASE(22); PERNIX_FUSED_DECOMPRESS_CASE(23); PERNIX_FUSED_DECOMPRESS_CASE(24);
+        PERNIX_FUSED_DECOMPRESS_CASE(25); PERNIX_FUSED_DECOMPRESS_CASE(26); PERNIX_FUSED_DECOMPRESS_CASE(27);
+        PERNIX_FUSED_DECOMPRESS_CASE(28); PERNIX_FUSED_DECOMPRESS_CASE(29); PERNIX_FUSED_DECOMPRESS_CASE(30);
+        PERNIX_FUSED_DECOMPRESS_CASE(31); PERNIX_FUSED_DECOMPRESS_CASE(32);
+        default: return {StatusCode::UnsupportedBitWidth, cudaSuccess};
+    }
+#undef PERNIX_FUSED_DECOMPRESS_CASE
 }
 
 template <typename InT>
@@ -734,5 +987,90 @@ Status decompress_f64(const std::uint8_t* input, const std::size_t packed_bytes,
     if (!status) return status;
     return launch_dequantize(workspace, count, scale, output, bits, sign_values, mode, execution);
 }
+
+Status compress_fused_f32(const float* input, const std::size_t count, const float inverse_scale,
+                          std::uint8_t* output, const std::size_t output_bytes, const unsigned bits,
+                          const unsigned block_bytes, const RoundingMode rounding,
+                          const Execution& execution) noexcept {
+    if (!valid_scale(inverse_scale) || !valid_rounding(rounding)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (bits == 0 || bits > 32) return {StatusCode::UnsupportedBitWidth, cudaSuccess};
+    if (!valid_block_bytes(block_bytes)) return {StatusCode::UnsupportedBlockSize, cudaSuccess};
+    const auto values_per_block = codec_values_per_block(bits, block_bytes);
+    if (count % values_per_block != 0) return {StatusCode::InvalidArgument, cudaSuccess};
+    const std::size_t blocks = count / values_per_block;
+    std::size_t required_bytes = 0;
+    if (!checked_multiply(blocks, block_bytes, required_bytes)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count != 0 && (input == nullptr || output == nullptr)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (output_bytes < required_bytes) return {StatusCode::BufferTooSmall, cudaSuccess};
+    if (!aligned(input, alignof(float))) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count == 0) return {};
+    const auto valid = validate_execution(execution);
+    if (!valid) return valid;
+    return dispatch_fused_compress(bits, input, count, inverse_scale, output, block_bytes, rounding, execution);
+}
+
+Status compress_fused_f64(const double* input, const std::size_t count, const double inverse_scale,
+                          std::uint8_t* output, const std::size_t output_bytes, const unsigned bits,
+                          const unsigned block_bytes, const RoundingMode rounding,
+                          const Execution& execution) noexcept {
+    if (!valid_scale(inverse_scale) || !valid_rounding(rounding)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (bits == 0 || bits > 32) return {StatusCode::UnsupportedBitWidth, cudaSuccess};
+    if (!valid_block_bytes(block_bytes)) return {StatusCode::UnsupportedBlockSize, cudaSuccess};
+    const auto values_per_block = codec_values_per_block(bits, block_bytes);
+    if (count % values_per_block != 0) return {StatusCode::InvalidArgument, cudaSuccess};
+    const std::size_t blocks = count / values_per_block;
+    std::size_t required_bytes = 0;
+    if (!checked_multiply(blocks, block_bytes, required_bytes)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count != 0 && (input == nullptr || output == nullptr)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (output_bytes < required_bytes) return {StatusCode::BufferTooSmall, cudaSuccess};
+    if (!aligned(input, alignof(double))) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count == 0) return {};
+    const auto valid = validate_execution(execution);
+    if (!valid) return valid;
+    return dispatch_fused_compress(bits, input, count, inverse_scale, output, block_bytes, rounding, execution);
+}
+
+Status decompress_fused_f32(const std::uint8_t* input, const std::size_t packed_bytes, const float scale,
+                            float* output, const unsigned bits, const unsigned block_bytes,
+                            const bool signed_values, const RoundingMode rounding,
+                            const Execution& execution) noexcept {
+    if (!valid_scale(scale) || !valid_rounding(rounding)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (bits == 0 || bits > 32) return {StatusCode::UnsupportedBitWidth, cudaSuccess};
+    if (!valid_block_bytes(block_bytes)) return {StatusCode::UnsupportedBlockSize, cudaSuccess};
+    if (packed_bytes % block_bytes != 0) return {StatusCode::InvalidArgument, cudaSuccess};
+    const std::size_t blocks = packed_bytes / block_bytes;
+    const auto values_per_block = codec_values_per_block(bits, block_bytes);
+    std::size_t count = 0;
+    if (!checked_multiply(blocks, values_per_block, count)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count != 0 && (input == nullptr || output == nullptr)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (!aligned(output, alignof(float))) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count == 0) return {};
+    const auto valid = validate_execution(execution);
+    if (!valid) return valid;
+    return dispatch_fused_decompress(bits, input, packed_bytes, scale, output, block_bytes,
+                                      signed_values, rounding, execution);
+}
+
+Status decompress_fused_f64(const std::uint8_t* input, const std::size_t packed_bytes, const double scale,
+                            double* output, const unsigned bits, const unsigned block_bytes,
+                            const bool signed_values, const RoundingMode rounding,
+                            const Execution& execution) noexcept {
+    if (!valid_scale(scale) || !valid_rounding(rounding)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (bits == 0 || bits > 32) return {StatusCode::UnsupportedBitWidth, cudaSuccess};
+    if (!valid_block_bytes(block_bytes)) return {StatusCode::UnsupportedBlockSize, cudaSuccess};
+    if (packed_bytes % block_bytes != 0) return {StatusCode::InvalidArgument, cudaSuccess};
+    const std::size_t blocks = packed_bytes / block_bytes;
+    const auto values_per_block = codec_values_per_block(bits, block_bytes);
+    std::size_t count = 0;
+    if (!checked_multiply(blocks, values_per_block, count)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count != 0 && (input == nullptr || output == nullptr)) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (!aligned(output, alignof(double))) return {StatusCode::InvalidArgument, cudaSuccess};
+    if (count == 0) return {};
+    const auto valid = validate_execution(execution);
+    if (!valid) return valid;
+    return dispatch_fused_decompress(bits, input, packed_bytes, scale, output, block_bytes,
+                                      signed_values, rounding, execution);
+}
+
 }  // namespace detail
 }  // namespace pernix::cuda

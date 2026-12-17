@@ -1,4 +1,6 @@
 #include <pernix/cuda/cuda.hpp>
+#include <pernix/compressor.hpp>
+#include <pernix/decompressor.hpp>
 #include <pernix/operations.hpp>
 
 #include "../validation/oracle.hpp"
@@ -181,10 +183,11 @@ void pipeline_matrix(const Execution& execution) {
             std::vector<FloatT> expected_decoded(input.size());
 
             DeviceBuffer<FloatT> d_input(input.size());
-            DeviceBuffer<std::uint8_t> d_packed(expected.size());
+            DeviceBuffer<std::uint8_t> d_packed(expected.size() + 2U);
+            DeviceBuffer<std::uint8_t> d_fused_packed(expected.size() + 2U);
             DeviceBuffer<FloatT> d_output(input.size());
             DeviceBuffer<std::byte> d_scratch(input.size() * sizeof(std::uint32_t));
-            ASSERT_TRUE(d_input.valid() && d_packed.valid() && d_output.valid() && d_scratch.valid());
+            ASSERT_TRUE(d_input.valid() && d_packed.valid() && d_fused_packed.valid() && d_output.valid() && d_scratch.valid());
             ASSERT_TRUE(to_device(d_input.pointer, input));
             auto status = pernix::cuda::RuntimePipeline<FloatT>::compress(
                 DeviceSpan<const FloatT>{d_input.pointer, input.size()}, FloatT{1},
@@ -195,6 +198,21 @@ void pipeline_matrix(const Execution& execution) {
             std::vector<std::uint8_t> actual(expected.size());
             ASSERT_TRUE(to_host(actual, d_packed.pointer));
             EXPECT_EQ(actual, expected) << "width=" << bits << " block=" << block_bytes;
+
+            ASSERT_EQ(cudaMemset(d_fused_packed.pointer, 0xa5, d_fused_packed.count), cudaSuccess);
+            status = pernix::cuda::RuntimePipeline<FloatT>::compress(
+                DeviceSpan<const FloatT>{d_input.pointer, input.size()}, FloatT{1},
+                DeviceSpan<std::uint8_t>{d_fused_packed.pointer + 1U, expected.size()}, DeviceSpan<std::byte>{},
+                bits, block_bytes, blocks, execution, RoundingMode::NearestEven,
+                pernix::cuda::PipelineStrategy::Fused);
+            ASSERT_TRUE(status) << status.message() << " fused width=" << bits << " block=" << block_bytes;
+            ASSERT_TRUE(pernix::cuda::synchronize(execution));
+            std::vector<std::uint8_t> actual_fused(d_fused_packed.count);
+            ASSERT_TRUE(to_host(actual_fused, d_fused_packed.pointer));
+            EXPECT_EQ(actual_fused.front(), 0xa5U);
+            EXPECT_EQ(actual_fused.back(), 0xa5U);
+            EXPECT_TRUE(std::equal(expected.begin(), expected.end(), actual_fused.begin() + 1))
+                << "fused width=" << bits << " block=" << block_bytes;
 
             for (const bool signed_values : {false, true}) {
                 ASSERT_TRUE(pernix::validation::dequantize_oracle<FloatT>(expected, bits, block_bytes, blocks,
@@ -210,6 +228,86 @@ void pipeline_matrix(const Execution& execution) {
                 ASSERT_TRUE(to_host(decoded, d_output.pointer));
                 EXPECT_EQ(decoded, expected_decoded) << "width=" << bits << " block=" << block_bytes
                                                       << " signed=" << signed_values;
+
+                status = pernix::cuda::RuntimePipeline<FloatT>::decompress(
+                    DeviceSpan<const std::uint8_t>{d_fused_packed.pointer + 1U, expected.size()}, FloatT{0.25},
+                    DeviceSpan<FloatT>{d_output.pointer, input.size()}, DeviceSpan<std::byte>{},
+                    bits, block_bytes, blocks, signed_values, execution, RoundingMode::NearestEven,
+                    pernix::cuda::PipelineStrategy::Fused);
+                ASSERT_TRUE(status) << status.message() << " fused width=" << bits << " block=" << block_bytes;
+                ASSERT_TRUE(pernix::cuda::synchronize(execution));
+                ASSERT_TRUE(to_host(decoded, d_output.pointer));
+                EXPECT_EQ(decoded, expected_decoded) << "fused width=" << bits << " block=" << block_bytes
+                                                     << " signed=" << signed_values;
+            }
+        }
+    }
+}
+
+template <typename FloatT>
+void fused_rounding_matrix(const Execution& execution) {
+    constexpr unsigned block_bytes = 64;
+    constexpr std::array<int, 4> host_modes{FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    const RoundingEnvironmentGuard rounding_guard{};
+    for (unsigned bits = 1; bits <= 32; ++bits) {
+        const auto values_per_block = static_cast<std::size_t>(block_bytes) * 8U / bits;
+        std::vector<FloatT> input(values_per_block);
+        std::vector<std::uint32_t> raw(values_per_block);
+        std::uint32_t state = 0x243f6a88U ^ (bits * 0x9e3779b9U);
+        for (std::size_t i = 0; i < values_per_block; ++i) {
+            input[i] = static_cast<FloatT>(static_cast<int>(i % 19U) - 9) + FloatT{0.5};
+            state ^= state << 13U;
+            state ^= state >> 17U;
+            state ^= state << 5U;
+            raw[i] = state;
+        }
+        input[0] = FloatT{0.5};
+        if (input.size() > 1) input[1] = FloatT{-0.5};
+        if (input.size() > 2) input[2] = std::numeric_limits<FloatT>::quiet_NaN();
+        if (input.size() > 3) input[3] = std::numeric_limits<FloatT>::infinity();
+        if (input.size() > 4) input[4] = -std::numeric_limits<FloatT>::infinity();
+        if (input.size() > 5) input[5] = std::numeric_limits<FloatT>::denorm_min();
+
+        DeviceBuffer<FloatT> d_input(input.size());
+        DeviceBuffer<std::uint8_t> d_packed(block_bytes + 2U);
+        DeviceBuffer<FloatT> d_output(values_per_block);
+        ASSERT_TRUE(d_input.valid() && d_packed.valid() && d_output.valid());
+        ASSERT_TRUE(to_device(d_input.pointer, input));
+        for (std::size_t mode_index = 0; mode_index < rounding_modes.size(); ++mode_index) {
+            ASSERT_EQ(std::fesetround(host_modes[mode_index]), 0);
+            std::vector<std::uint8_t> expected(block_bytes);
+            ASSERT_TRUE(pernix::validation::compress_oracle<FloatT>(input, bits, block_bytes, FloatT{1}, expected));
+            ASSERT_EQ(cudaMemset(d_packed.pointer, 0xa5, d_packed.count), cudaSuccess);
+            const auto status = pernix::cuda::RuntimePipeline<FloatT>::compress_fused(
+                DeviceSpan<const FloatT>{d_input.pointer, input.size()}, FloatT{1},
+                DeviceSpan<std::uint8_t>{d_packed.pointer + 1U, expected.size()}, bits, block_bytes, 1,
+                execution, rounding_modes[mode_index]);
+            ASSERT_TRUE(status) << status.message() << " width=" << bits << " mode=" << mode_index;
+            ASSERT_TRUE(pernix::cuda::synchronize(execution));
+            std::vector<std::uint8_t> actual(d_packed.count);
+            ASSERT_TRUE(to_host(actual, d_packed.pointer));
+            EXPECT_EQ(actual.front(), 0xa5U);
+            EXPECT_EQ(actual.back(), 0xa5U);
+            EXPECT_TRUE(std::equal(expected.begin(), expected.end(), actual.begin() + 1))
+                << "compression width=" << bits << " mode=" << mode_index;
+
+            std::vector<std::uint8_t> raw_packed(block_bytes);
+            ASSERT_TRUE(pernix::validation::pack_raw_values(raw, bits, block_bytes, raw_packed));
+            ASSERT_EQ(cudaMemcpy(d_packed.pointer + 1U, raw_packed.data(), raw_packed.size(), cudaMemcpyHostToDevice), cudaSuccess);
+            for (const bool signed_values : {false, true}) {
+                std::vector<FloatT> expected_values(values_per_block);
+                ASSERT_TRUE(pernix::validation::dequantize_oracle<FloatT>(raw_packed, bits, block_bytes, 1,
+                    static_cast<FloatT>(0.1), signed_values, expected_values));
+                const auto decode_status = pernix::cuda::RuntimePipeline<FloatT>::decompress_fused(
+                    DeviceSpan<const std::uint8_t>{d_packed.pointer + 1U, block_bytes}, static_cast<FloatT>(0.1),
+                    DeviceSpan<FloatT>{d_output.pointer, values_per_block}, bits, block_bytes, 1,
+                    signed_values, execution, rounding_modes[mode_index]);
+                ASSERT_TRUE(decode_status) << decode_status.message() << " width=" << bits << " mode=" << mode_index;
+                ASSERT_TRUE(pernix::cuda::synchronize(execution));
+                std::vector<FloatT> actual_values(values_per_block);
+                ASSERT_TRUE(to_host(actual_values, d_output.pointer));
+                EXPECT_EQ(actual_values, expected_values)
+                    << "decompression width=" << bits << " mode=" << mode_index << " signed=" << signed_values;
             }
         }
     }
@@ -403,6 +501,59 @@ TEST(CudaInterop, Avx2AndCudaSharePackedBytes) {
     EXPECT_EQ(avx2_decoded, expected_unpacked);
 }
 
+TEST(CudaInterop, ScalarCompressionAndFusedDevicePipelinesShareBytes) {
+    Execution execution{};
+    if (!available(execution)) GTEST_SKIP() << "CUDA device unavailable";
+
+    constexpr unsigned bits = 12;
+    constexpr unsigned block_bytes = 128;
+    constexpr std::uint32_t codec_blocks = 3;
+    constexpr std::size_t values_per_block = block_bytes * 8U / bits;
+    constexpr std::size_t value_count = codec_blocks * values_per_block;
+    constexpr std::size_t packed_bytes = codec_blocks * block_bytes;
+    using CpuCompressor = pernix::Compressor<pernix::backend::Scalar, bits, block_bytes, float>;
+    using CpuDecompressor = pernix::Decompressor<pernix::backend::Scalar, bits, block_bytes, float>;
+
+    std::vector<float> input(value_count);
+    for (std::size_t i = 0; i < value_count; ++i)
+        input[i] = static_cast<float>(static_cast<int>((i * 17U) % 61U) - 30) * 0.125F;
+    std::vector<std::uint8_t> cpu_bytes(packed_bytes);
+    ASSERT_EQ(CpuCompressor::compress_blocks(input, 1.0F, cpu_bytes, codec_blocks), PERNIX_STATUS_OK);
+    std::vector<float> cpu_decoded(value_count);
+    ASSERT_EQ(CpuDecompressor::decompress_blocks(cpu_bytes, 0.25F, cpu_decoded, codec_blocks, true),
+              PERNIX_STATUS_OK);
+
+    DeviceBuffer<float> device_input(value_count);
+    DeviceBuffer<float> device_output(value_count);
+    DeviceBuffer<std::uint8_t> device_cpu_bytes(packed_bytes);
+    DeviceBuffer<std::uint8_t> device_fused_bytes(packed_bytes);
+    ASSERT_TRUE(device_input.valid() && device_output.valid() && device_cpu_bytes.valid() && device_fused_bytes.valid());
+    ASSERT_TRUE(to_device(device_input.pointer, input));
+    ASSERT_EQ(cudaMemcpy(device_cpu_bytes.pointer, cpu_bytes.data(), packed_bytes, cudaMemcpyHostToDevice), cudaSuccess);
+
+    ASSERT_TRUE(pernix::cuda::RuntimePipeline<float>::compress_fused(
+        DeviceSpan<const float>{device_input.pointer, value_count}, 1.0F,
+        DeviceSpan<std::uint8_t>{device_fused_bytes.pointer, packed_bytes}, bits, block_bytes, codec_blocks,
+        execution));
+    ASSERT_TRUE(pernix::cuda::synchronize(execution));
+    std::vector<std::uint8_t> fused_bytes(packed_bytes);
+    ASSERT_TRUE(to_host(fused_bytes, device_fused_bytes.pointer));
+    EXPECT_EQ(fused_bytes, cpu_bytes);
+
+    ASSERT_TRUE(pernix::cuda::RuntimePipeline<float>::decompress_fused(
+        DeviceSpan<const std::uint8_t>{device_cpu_bytes.pointer, packed_bytes}, 0.25F,
+        DeviceSpan<float>{device_output.pointer, value_count}, bits, block_bytes, codec_blocks, true, execution));
+    ASSERT_TRUE(pernix::cuda::synchronize(execution));
+    std::vector<float> decoded_from_cpu_bytes(value_count);
+    ASSERT_TRUE(to_host(decoded_from_cpu_bytes, device_output.pointer));
+    EXPECT_EQ(decoded_from_cpu_bytes, cpu_decoded);
+
+    std::vector<float> cpu_decoded_cuda_bytes(value_count);
+    ASSERT_EQ(CpuDecompressor::decompress_blocks(fused_bytes, 0.25F, cpu_decoded_cuda_bytes, codec_blocks, true),
+              PERNIX_STATUS_OK);
+    EXPECT_EQ(cpu_decoded_cuda_bytes, cpu_decoded);
+}
+
 TEST(CudaPipeline, F32AllWidthsAndLayoutsMatchCpuBytesAndDecode) {
     Execution execution{};
     if (!available(execution)) GTEST_SKIP() << "CUDA device unavailable";
@@ -413,6 +564,69 @@ TEST(CudaPipeline, F64AllWidthsAndLayoutsMatchCpuBytesAndDecode) {
     Execution execution{};
     if (!available(execution)) GTEST_SKIP() << "CUDA device unavailable";
     pipeline_matrix<double>(execution);
+}
+
+TEST(CudaPipeline, FusedCompressionAndDecompressionHonorAllRoundingModes) {
+    Execution execution{};
+    if (!available(execution)) GTEST_SKIP() << "CUDA device unavailable";
+    fused_rounding_matrix<float>(execution);
+    fused_rounding_matrix<double>(execution);
+}
+
+TEST(CudaPipeline, FusedStrategyAdvertisesZeroGlobalWorkspace) {
+    std::size_t runtime_workspace = 123U;
+    ASSERT_TRUE(pernix::cuda::RuntimePipeline<float>::workspace_bytes(
+        pernix::cuda::PipelineStrategy::Fused, 12, 128, 7, runtime_workspace));
+    EXPECT_EQ(runtime_workspace, 0U);
+    std::size_t typed_workspace = 123U;
+    ASSERT_TRUE((pernix::cuda::FusedPipeline<12, 128, float>::workspace_bytes(7, typed_workspace)));
+    EXPECT_EQ(typed_workspace, 0U);
+    const auto capability = std::find_if(pernix::cuda::pipeline_capabilities.begin(),
+        pernix::cuda::pipeline_capabilities.end(), [](const auto& entry) {
+            return entry.strategy == pernix::cuda::PipelineStrategy::Fused;
+        });
+    ASSERT_NE(capability, pernix::cuda::pipeline_capabilities.end());
+    EXPECT_FALSE(capability->requires_global_workspace);
+    EXPECT_TRUE(capability->supports_compression && capability->supports_decompression);
+    EXPECT_EQ(pernix::cuda::RuntimePipeline<float>::workspace_bytes(
+        static_cast<pernix::cuda::PipelineStrategy>(0xffU), 12, 128, 7, runtime_workspace).code,
+        pernix::cuda::StatusCode::InvalidArgument);
+}
+
+TEST(CudaPipeline, TypedFusedPipelineRunsDeviceResidentStages) {
+    Execution execution{};
+    if (!available(execution)) GTEST_SKIP() << "CUDA device unavailable";
+    constexpr unsigned bits = 12;
+    constexpr unsigned block_bytes = 128;
+    constexpr std::size_t blocks = 2;
+    constexpr std::size_t values = blocks * block_bytes * 8U / bits;
+    std::vector<float> input(values);
+    for (std::size_t i = 0; i < values; ++i)
+        input[i] = static_cast<float>(static_cast<int>(i % 23U) - 11) * 0.25F;
+    std::vector<std::uint8_t> expected(blocks * block_bytes);
+    ASSERT_TRUE(pernix::validation::compress_oracle<float>(input, bits, block_bytes, 1.0F, expected));
+    DeviceBuffer<float> d_input(values);
+    DeviceBuffer<std::uint8_t> d_packed(expected.size());
+    DeviceBuffer<float> d_output(values);
+    ASSERT_TRUE(d_input.valid() && d_packed.valid() && d_output.valid());
+    ASSERT_TRUE(to_device(d_input.pointer, input));
+    ASSERT_TRUE((pernix::cuda::FusedPipeline<bits, block_bytes, float>::compress(
+        DeviceSpan<const float>{d_input.pointer, values}, 1.0F,
+        DeviceSpan<std::uint8_t>{d_packed.pointer, expected.size()}, blocks, execution)));
+    ASSERT_TRUE(pernix::cuda::synchronize(execution));
+    std::vector<std::uint8_t> actual(expected.size());
+    ASSERT_TRUE(to_host(actual, d_packed.pointer));
+    EXPECT_EQ(actual, expected);
+    ASSERT_TRUE((pernix::cuda::FusedPipeline<bits, block_bytes, float>::decompress(
+        DeviceSpan<const std::uint8_t>{d_packed.pointer, expected.size()}, 0.5F,
+        DeviceSpan<float>{d_output.pointer, values}, blocks, true, execution)));
+    ASSERT_TRUE(pernix::cuda::synchronize(execution));
+    std::vector<float> decoded(values);
+    ASSERT_TRUE(to_host(decoded, d_output.pointer));
+    std::vector<float> expected_decoded(values);
+    ASSERT_TRUE(pernix::validation::dequantize_oracle<float>(expected, bits, block_bytes, blocks,
+        0.5F, true, expected_decoded));
+    EXPECT_EQ(decoded, expected_decoded);
 }
 
 TEST(CudaNumerics, F32RoundingModes) {

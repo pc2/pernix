@@ -93,6 +93,89 @@ void check_runtime_pair_matches_scalar(const StageBackend numerical, const Stage
         }
     }
 }
+
+template <typename FloatT>
+void check_runtime_pair_rounding_modes(const StageBackend numerical, const StageBackend integer) {
+    constexpr u8 bits = 25;
+    constexpr u32 block_bytes = 64;
+    constexpr u32 blocks = 5;
+    constexpr usize values_per_block = detail::elements_per_block(bits, block_bytes);
+    constexpr usize values = values_per_block * blocks;
+    constexpr std::array modes{FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    const int original_rounding = std::fegetround();
+    ASSERT_NE(original_rounding, -1);
+    struct RestoreRounding {
+        int mode;
+        ~RestoreRounding() { static_cast<void>(std::fesetround(mode)); }
+    } restore{original_rounding};
+
+    RuntimePipelineDispatcher dispatcher;
+    ASSERT_EQ(RuntimePipelineDispatcher::create(
+                  {bits, block_bytes, numerical, integer, PipelineStrategy::Staged}, dispatcher), PERNIX_STATUS_OK);
+    constexpr FloatT inverse_scale = FloatT{2};
+    std::vector<FloatT> input(values);
+    for (usize index = 0; index < input.size(); ++index) {
+        const i32 odd = static_cast<i32>((index * 7U) % 61U) - 30;
+        input[index] = static_cast<FloatT>(odd) * FloatT{0.25};
+    }
+
+    for (const int mode : modes) {
+        ASSERT_EQ(std::fesetround(mode), 0);
+        std::vector<u32> raw(values);
+        for (usize index = 0; index < input.size(); ++index) {
+            raw[index] = static_cast<u32>(validation::quantize_oracle(input[index], inverse_scale, bits));
+        }
+        std::vector<u8> expected(block_bytes * blocks, 0xA5U);
+        ASSERT_TRUE(validation::pack_raw_values(raw, bits, block_bytes, expected));
+
+        std::vector<u8> sequential(block_bytes * blocks, 0xA5U);
+        ASSERT_EQ(dispatcher.compress_blocks(std::span<const FloatT>(input), inverse_scale,
+                                             std::span<u8>(sequential), blocks), PERNIX_STATUS_OK);
+        EXPECT_EQ(sequential, expected) << "rounding mode=" << mode;
+        EXPECT_EQ(std::fegetround(), mode);
+
+        execution::OpenMP policy;
+        policy.threads = 4;
+        policy.min_bytes_per_thread = 0;
+        policy.force_parallel = true;
+        const bool openmp_available = execution::openmp_available();
+        if (openmp_available) {
+            std::vector<u8> parallel(block_bytes * blocks, 0xA5U);
+            RuntimePipelineReport report;
+            ASSERT_EQ(dispatcher.compress_blocks(std::span<const FloatT>(input), inverse_scale,
+                                                 std::span<u8>(parallel), blocks, policy, &report), PERNIX_STATUS_OK);
+            EXPECT_EQ(parallel, expected) << "rounding mode=" << mode;
+            EXPECT_EQ(report.execution.effective, execution::EffectivePolicy::OpenMPExecution);
+            EXPECT_EQ(std::fegetround(), mode);
+        }
+
+        constexpr FloatT decode_scale = FloatT{0.25};
+        for (const bool sign_values : {false, true}) {
+            std::vector<FloatT> expected_values(values);
+            std::vector<FloatT> sequential_values(values);
+            ASSERT_TRUE(validation::dequantize_oracle<FloatT>(expected, bits, block_bytes, blocks, decode_scale,
+                                                               sign_values, expected_values));
+            ASSERT_EQ(dispatcher.decompress_blocks(std::span<const u8>(expected), decode_scale,
+                                                   std::span<FloatT>(sequential_values), blocks, sign_values),
+                      PERNIX_STATUS_OK);
+            EXPECT_EQ(sequential_values, expected_values)
+                << "rounding mode=" << mode << ", signed=" << sign_values;
+            EXPECT_EQ(std::fegetround(), mode);
+
+            if (openmp_available) {
+                std::vector<FloatT> parallel_values(values);
+                RuntimePipelineReport report;
+                ASSERT_EQ(dispatcher.decompress_blocks(std::span<const u8>(expected), decode_scale,
+                                                       std::span<FloatT>(parallel_values), blocks, sign_values,
+                                                       policy, &report), PERNIX_STATUS_OK);
+                EXPECT_EQ(parallel_values, expected_values)
+                    << "rounding mode=" << mode << ", signed=" << sign_values;
+                EXPECT_EQ(report.execution.effective, execution::EffectivePolicy::OpenMPExecution);
+                EXPECT_EQ(std::fegetround(), mode);
+            }
+        }
+    }
+}
 }  // namespace
 
 TEST(RuntimePipelineDispatcherTest, AutomaticRequestResolvesToDocumentedPortableStagedPair) {
@@ -122,6 +205,12 @@ TEST(RuntimePipelineDispatcherTest, ExplicitStagePairsMatchScalarAcrossAllWidths
     }
     check_runtime_pair_matches_scalar<f32>(numerical, integer);
     check_runtime_pair_matches_scalar<f64>(numerical, integer);
+}
+
+TEST(RuntimePipelineDispatcherTest, StagedCompressionMatchesOracleInEveryRoundingMode) {
+    const auto [numerical, integer] = choose_stage_pair();
+    check_runtime_pair_rounding_modes<f32>(numerical, integer);
+    check_runtime_pair_rounding_modes<f64>(numerical, integer);
 }
 
 TEST(RuntimePipelineDispatcherTest, ExplicitAvx512FAndVbmiStagesMatchScalarWhenAvailable) {

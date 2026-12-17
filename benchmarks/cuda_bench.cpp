@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pernix::benchmarks {
@@ -73,12 +74,14 @@ struct Context {
         if (stream != nullptr) cudaStreamDestroy(stream);
     }
 
-    bool initialize(const unsigned requested_bits = 12, const unsigned requested_block_bytes = 64) {
+    bool initialize(const unsigned requested_bits = 12, const unsigned requested_block_bytes = 64,
+                    const std::size_t requested_codec_block_count = codec_blocks) {
         if (requested_bits == 0 || requested_bits > 32 ||
             (requested_block_bytes != 64 && requested_block_bytes != 128 && requested_block_bytes != 256 &&
-             requested_block_bytes != 512 && requested_block_bytes != 1024)) return false;
+             requested_block_bytes != 512 && requested_block_bytes != 1024) || requested_codec_block_count == 0) return false;
         bits = requested_bits;
         block_bytes = requested_block_bytes;
+        codec_block_count = requested_codec_block_count;
         values_per_block = static_cast<std::size_t>(block_bytes) * 8U / bits;
         if (codec_block_count > static_cast<std::size_t>(-1) / values_per_block ||
             codec_block_count > static_cast<std::size_t>(-1) / block_bytes) return false;
@@ -239,6 +242,7 @@ void run_device_timing(benchmark::State& state, const std::shared_ptr<Context>& 
     }
     state.counters["gpu_cc"] = context->capability;
     state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
     state.counters["threads_per_block"] = 256;
     state.counters["work_values"] = context->value_count;
     state.counters["kernel_launches"] = kernel_launches;
@@ -265,6 +269,7 @@ void run_submission_timing(benchmark::State& state, const std::shared_ptr<Contex
     }
     state.counters["gpu_cc"] = context->capability;
     state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
     state.counters["threads_per_block"] = 256;
     state.counters["kernel_launches"] = 1;
 }
@@ -284,6 +289,7 @@ void run_completed_timing(benchmark::State& state, const std::shared_ptr<Context
     }
     state.counters["gpu_cc"] = context->capability;
     state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
     state.counters["work_values"] = context->value_count;
 }
 
@@ -310,6 +316,7 @@ void run_transfer_timing(benchmark::State& state, const std::shared_ptr<Context>
                                                                           context->packed_bytes));
     state.counters["gpu_cc"] = context->capability;
     state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
     state.counters["work_values"] = context->value_count;
 }
 
@@ -399,7 +406,9 @@ std::size_t register_cuda_benchmarks() {
     const auto register_context = [&registered](const std::shared_ptr<Context>& context) {
         const auto suffix = std::string("bits:") + std::to_string(context->bits) + "/block:" +
                             std::to_string(context->block_bytes);
-        const auto named = [&suffix](const char* prefix) { return std::string(prefix) + suffix; };
+        const auto workload_suffix = context->codec_block_count == codec_blocks
+            ? suffix : suffix + "/codecs:" + std::to_string(context->codec_block_count);
+        const auto named = [&workload_suffix](const char* prefix) { return std::string(prefix) + workload_suffix; };
         const auto values = context->value_count;
         const auto packed = context->packed_bytes;
         register_device(registered, context, named("cuda/device-only/quantize/f32/").c_str(), quantize,
@@ -461,6 +470,16 @@ std::size_t register_cuda_benchmarks() {
         auto context = std::make_shared<Context>();
         if (!context->initialize(12, block_bytes)) {
             std::fprintf(stderr, "PERNIX CUDA benchmark preflight unavailable at width 12, block size %u\n", block_bytes);
+            continue;
+        }
+        register_context(context);
+    }
+    for (const auto& [block_bytes, blocks] : {std::pair{64U, std::size_t{1}},
+                                              std::pair{1024U, std::size_t{8192}}}) {
+        auto context = std::make_shared<Context>();
+        if (!context->initialize(12, block_bytes, blocks)) {
+            std::fprintf(stderr, "PERNIX CUDA benchmarks unavailable at width 12, block size %u, %zu codec blocks\n",
+                         block_bytes, blocks);
             continue;
         }
         register_context(context);

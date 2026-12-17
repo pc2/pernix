@@ -1356,3 +1356,22 @@ should not be compared as though they measured the same work. For example, use
 --benchmark_out=cuda.json --benchmark_out_format=json`. The CUDA test binary can also be run through Compute Sanitizer
 `memcheck`, `racecheck`, `initcheck`, and `synccheck` inside the development container. Emulated CPU validation and GPU
 timings are kept separate.
+
+On the physical Quadro P4000 (`sm_61`), the width sweep used 2,048 independent 64-byte codec blocks and five event-timed
+repetitions. Ratios below compare the left-hand latency to the right-hand latency; they are medians across widths 1–32.
+
+| Comparison | Median ratio | Width range / observations |
+| --- | ---: | --- |
+| Goal 06a raw pack / current raw pack | 1.08× | 0.97×–1.58×; 26 widths improved by more than 5% |
+| Goal 06a raw unpack / current raw unpack | 1.01× | 0.99×–1.10×; effectively unchanged overall |
+| Goal 06a staged f32 compression / current staged f32 compression | 1.06× | 0.92×–1.50×; one width regressed by more than 5% |
+| Goal 06a staged signed f32 decompression / current staged version | 1.00× | 0.99×–1.05×; effectively unchanged overall |
+| Current staged / fused f32 compression | 1.27× | Fused was faster at all 32 widths |
+| Current staged / fused signed f32 decompression | 1.41× | Fused was faster at all 32 widths |
+
+At width 12 and 64-byte codec blocks, one-codec-block event medians were 6.71 µs staged versus 4.60 µs fused for f32
+compression, and 5.55 µs staged versus 3.52 µs fused for signed f32 decompression. For a larger 8 MiB packed batch
+(8,192 1,024-byte codec blocks), f32 compression measured 473 µs staged versus 301 µs fused; signed f32 decompression
+measured 482 µs versus 286 µs. The same large-batch f64 comparisons were 613 µs versus 487 µs for compression and
+597 µs versus 314 µs for signed decompression. These are P4000 measurements, not performance claims for other GPUs.
+Raw JSON and text output are kept in `$HOME/.cache/pernix/cuda-fusion/`.

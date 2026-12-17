@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cache_dir="${HOME}/.cache/pernix/cuda-foundation"
+cache_dir="${PERNIX_CUDA_CACHE_DIR:-${HOME}/.cache/pernix/cuda-foundation}"
 image_name="${PERNIX_CUDA_IMAGE:-pernix-cuda-dev:12.9.2}"
 
 mkdir -p "${cache_dir}"

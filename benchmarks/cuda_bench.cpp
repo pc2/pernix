@@ -163,7 +163,20 @@ struct Context {
                 {workspace, workspace_size}, bits, block_bytes, codec_block_count, execution) ||
             !cuda::RuntimePipeline<double>::decompress({packed, packed_bytes}, 0.25, {pipeline_output64, value_count},
                 {workspace, workspace_size}, bits, block_bytes, codec_block_count, true, execution) ||
+            !cuda::RuntimePipeline<float>::compress_fused({input, value_count}, 1.0F, {packed, packed_bytes},
+                bits, block_bytes, codec_block_count, execution) ||
+            !cuda::RuntimePipeline<float>::decompress_fused({packed, packed_bytes}, 0.25F, {pipeline_output, value_count},
+                bits, block_bytes, codec_block_count, true, execution) ||
+            !cuda::RuntimePipeline<double>::compress_fused({input64, value_count}, 1.0, {packed, packed_bytes},
+                bits, block_bytes, codec_block_count, execution) ||
+            !cuda::RuntimePipeline<double>::decompress_fused({packed, packed_bytes}, 0.25, {pipeline_output64, value_count},
+                bits, block_bytes, codec_block_count, true, execution) ||
             !cuda::synchronize(execution)) return false;
+
+        std::size_t fused_workspace = 1U;
+        if (!cuda::RuntimePipeline<float>::workspace_bytes(cuda::PipelineStrategy::Fused, bits, block_bytes,
+                                                            codec_block_count, fused_workspace) || fused_workspace != 0)
+            return false;
 
         std::vector<std::uint8_t> actual(packed_bytes);
         std::vector<std::uint8_t> actual_raw_packed(packed_bytes);
@@ -199,7 +212,8 @@ using Operation = cuda::Status (*)(Context&);
 cuda::Status compress(Context& c);
 
 void run_device_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
-                       const Operation operation, const std::size_t items, const std::size_t bytes) {
+                       const Operation operation, const std::size_t items, const std::size_t bytes,
+                       const unsigned kernel_launches, const std::size_t global_workspace_bytes) {
     for (auto _ : state) {
         (void)_;
         if (cudaEventRecord(context->start, context->stream) != cudaSuccess) {
@@ -227,6 +241,8 @@ void run_device_timing(benchmark::State& state, const std::shared_ptr<Context>& 
     state.counters["codec_block_bytes"] = context->block_bytes;
     state.counters["threads_per_block"] = 256;
     state.counters["work_values"] = context->value_count;
+    state.counters["kernel_launches"] = kernel_launches;
+    state.counters["global_workspace_bytes"] = global_workspace_bytes;
 }
 
 void run_submission_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
@@ -250,6 +266,7 @@ void run_submission_timing(benchmark::State& state, const std::shared_ptr<Contex
     state.counters["gpu_cc"] = context->capability;
     state.counters["codec_block_bytes"] = context->block_bytes;
     state.counters["threads_per_block"] = 256;
+    state.counters["kernel_launches"] = 1;
 }
 
 void run_completed_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
@@ -309,11 +326,19 @@ cuda::Status compress(Context& c) { return cuda::RuntimePipeline<float>::compres
 cuda::Status decompress(Context& c) { return cuda::RuntimePipeline<float>::decompress({c.packed, c.packed_bytes}, 0.25F, {c.pipeline_output, c.value_count}, {c.workspace, c.workspace_size}, c.bits, c.block_bytes, c.codec_block_count, true, c.execution); }
 cuda::Status compress_f64(Context& c) { return cuda::RuntimePipeline<double>::compress({c.input64, c.value_count}, 1.0, {c.packed, c.packed_bytes}, {c.workspace, c.workspace_size}, c.bits, c.block_bytes, c.codec_block_count, c.execution); }
 cuda::Status decompress_f64(Context& c) { return cuda::RuntimePipeline<double>::decompress({c.packed, c.packed_bytes}, 0.25, {c.pipeline_output64, c.value_count}, {c.workspace, c.workspace_size}, c.bits, c.block_bytes, c.codec_block_count, true, c.execution); }
+cuda::Status compress_fused(Context& c) { return cuda::RuntimePipeline<float>::compress_fused({c.input, c.value_count}, 1.0F, {c.packed, c.packed_bytes}, c.bits, c.block_bytes, c.codec_block_count, c.execution); }
+cuda::Status decompress_fused(Context& c) { return cuda::RuntimePipeline<float>::decompress_fused({c.packed, c.packed_bytes}, 0.25F, {c.pipeline_output, c.value_count}, c.bits, c.block_bytes, c.codec_block_count, true, c.execution); }
+cuda::Status decompress_fused_unsigned(Context& c) { return cuda::RuntimePipeline<float>::decompress_fused({c.packed, c.packed_bytes}, 0.25F, {c.pipeline_output, c.value_count}, c.bits, c.block_bytes, c.codec_block_count, false, c.execution); }
+cuda::Status compress_fused_f64(Context& c) { return cuda::RuntimePipeline<double>::compress_fused({c.input64, c.value_count}, 1.0, {c.packed, c.packed_bytes}, c.bits, c.block_bytes, c.codec_block_count, c.execution); }
+cuda::Status decompress_fused_f64(Context& c) { return cuda::RuntimePipeline<double>::decompress_fused({c.packed, c.packed_bytes}, 0.25, {c.pipeline_output64, c.value_count}, c.bits, c.block_bytes, c.codec_block_count, true, c.execution); }
+cuda::Status decompress_fused_unsigned_f64(Context& c) { return cuda::RuntimePipeline<double>::decompress_fused({c.packed, c.packed_bytes}, 0.25, {c.pipeline_output64, c.value_count}, c.bits, c.block_bytes, c.codec_block_count, false, c.execution); }
 
 void register_device(std::size_t& registered, const std::shared_ptr<Context>& context,
-                     const char* name, const Operation operation, const std::size_t items, const std::size_t bytes) {
-    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, operation, items, bytes](benchmark::State& state) {
-        run_device_timing(state, context, operation, items, bytes);
+                     const char* name, const Operation operation, const std::size_t items, const std::size_t bytes,
+                     const unsigned kernel_launches = 1, const std::size_t global_workspace_bytes = 0) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, operation, items, bytes,
+                                                                 kernel_launches, global_workspace_bytes](benchmark::State& state) {
+        run_device_timing(state, context, operation, items, bytes, kernel_launches, global_workspace_bytes);
     });
     benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
     ++registered;
@@ -396,13 +421,29 @@ std::size_t register_cuda_benchmarks() {
         register_device(registered, context, named("cuda/device-only/unpack/raw/").c_str(), unpack,
                         values, packed + values * sizeof(std::uint32_t));
         register_device(registered, context, named("cuda/device-only/staged-compress/f32/").c_str(), compress,
-                        values, values * (sizeof(float) + sizeof(std::int32_t)) + packed);
+                        values, values * (sizeof(float) + sizeof(std::int32_t)) + packed,
+                        2, values * sizeof(std::int32_t));
         register_device(registered, context, named("cuda/device-only/staged-decompress/signed/f32/").c_str(), decompress,
-                        values, packed + values * (sizeof(std::uint32_t) + sizeof(float)));
+                        values, packed + values * (sizeof(std::uint32_t) + sizeof(float)),
+                        2, values * sizeof(std::uint32_t));
         register_device(registered, context, named("cuda/device-only/staged-compress/f64/").c_str(), compress_f64,
-                        values, values * (sizeof(double) + sizeof(std::int32_t)) + packed);
+                        values, values * (sizeof(double) + sizeof(std::int32_t)) + packed,
+                        2, values * sizeof(std::int32_t));
         register_device(registered, context, named("cuda/device-only/staged-decompress/signed/f64/").c_str(), decompress_f64,
-                        values, packed + values * (sizeof(std::uint32_t) + sizeof(double)));
+                        values, packed + values * (sizeof(std::uint32_t) + sizeof(double)),
+                        2, values * sizeof(std::uint32_t));
+        register_device(registered, context, named("cuda/device-only/fused-compress/f32/").c_str(), compress_fused,
+                        values, values * sizeof(float) + packed, 1, 0);
+        register_device(registered, context, named("cuda/device-only/fused-decompress/signed/f32/").c_str(), decompress_fused,
+                        values, packed + values * sizeof(float), 1, 0);
+        register_device(registered, context, named("cuda/device-only/fused-decompress/unsigned/f32/").c_str(), decompress_fused_unsigned,
+                        values, packed + values * sizeof(float), 1, 0);
+        register_device(registered, context, named("cuda/device-only/fused-compress/f64/").c_str(), compress_fused_f64,
+                        values, values * sizeof(double) + packed, 1, 0);
+        register_device(registered, context, named("cuda/device-only/fused-decompress/signed/f64/").c_str(), decompress_fused_f64,
+                        values, packed + values * sizeof(double), 1, 0);
+        register_device(registered, context, named("cuda/device-only/fused-decompress/unsigned/f64/").c_str(), decompress_fused_unsigned_f64,
+                        values, packed + values * sizeof(double), 1, 0);
         register_submission(registered, context, named("cuda/host-submit/quantize/f32/").c_str(), quantize);
         register_completed(registered, context, named("cuda/completed-operation/staged-compress/f32/").c_str(), compress);
         register_transfer(registered, context, named("cuda/transfer-inclusive/staged-compress/f32/pageable/").c_str());

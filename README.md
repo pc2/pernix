@@ -1298,10 +1298,11 @@ scripts/run-cuda-container.sh bash -lc '
 ```
 
 The container wrapper mounts only the checkout and `$HOME/.cache/pernix/cuda-foundation`, where build and validation
-artifacts are kept. It does not mount host credential directories. The complete compiled example is
+artifacts are kept by default. Set `PERNIX_CUDA_CACHE_DIR` to use a goal-specific cache such as
+`$HOME/.cache/pernix/cuda-fusion`. It does not mount host credential directories. The complete compiled example is
 [cuda_foundation.cpp](examples/cpp/cuda_foundation.cpp); it discovers the GPU, allocates device buffers, queues
-quantize/pack/unpack/dequantize and staged compression/decompression on an explicit stream, synchronizes, copies the
-result back, checks it, and releases its allocations.
+quantize/pack/unpack/dequantize and staged/fused compression/decompression on an explicit stream, synchronizes, copies
+the results back, compares the serialized bytes, checks decoded values, and releases its allocations.
 
 CUDA-specific interfaces are in `<pernix/cuda/cuda.hpp>`. `DeviceSpan<T>` is a non-owning device-memory view: it does
 not allocate, copy, synchronize, or free memory, and it has no host indexing operation. The caller must provide a valid
@@ -1322,15 +1323,32 @@ multiplication and the floating-point/integer conversion use the requested mode.
 host floating-point exception flags. CUDA tests can be run with `meson test -C build-cuda --suite cuda`; on a build
 without an available CUDA device, those hardware tests are reported as skipped.
 
-`RuntimePipeline<FloatT>` provides basic device-resident staged compression and decompression. It uses caller-owned
-workspace of four bytes per logical value; call `RuntimePipeline<FloatT>::workspace_bytes` to calculate its size.
-Operations on one stream are ordered and may reuse workspace after earlier work in that stream. Concurrent streams
-need separate workspaces or caller-managed synchronization. No hidden host transfer or per-operation device allocation
-is performed. Optimized fused CUDA kernels are deferred to Goal 06b.
+`RuntimePipeline<FloatT>` supports explicit staged and fused device-resident compression and decompression. The default
+strategy remains `Staged` for source compatibility. Staged compression and decompression each launch two kernels and
+use caller-owned workspace of four bytes per logical value; call `RuntimePipeline<FloatT>::workspace_bytes` to
+calculate its size. Fused pipelines use one kernel launch and require no global intermediate workspace. Call the
+`compress_fused` and `decompress_fused` helpers or select `PipelineStrategy::Fused` explicitly. The typed
+`FusedPipeline<Bits, BlockBytes, FloatT>` provides compile-time selection. Both strategies use the same numerical and
+serialized contracts.
+
+The fused compressor gives each output word one writer. Width one uses a synchronized warp ballot; widths 2–32 use
+compile-time field assembly from the source values that overlap each output word. Values may be quantized again when
+their fields cross word boundaries, avoiding a shared-memory barrier and the full global integer intermediate. The
+fused decompressor assigns one output value to each thread, extracts its field from exact byte loads, applies signed or
+unsigned interpretation, and dequantizes directly to the result. It does not materialize a global raw-integer buffer.
+Independent packing uses the same output-word ownership for widths 2–32 and the ballot path for width one. Unaligned
+compressed byte spans retain an exact byte-store path. The current launch size is 256 threads; P4000 measurements
+motivate this baseline but do not establish an optimum for newer architectures.
+
+Operations on one stream are ordered and may reuse staged workspace after earlier work in that stream. Concurrent
+streams need separate workspaces or caller-managed synchronization. Neither strategy performs hidden host transfers or
+per-operation device allocations. Fused calls enqueue asynchronously; launch success is distinct from completion
+success, which is reported by stream synchronization.
 
 When CUDA is compiled and a device passes correctness preflight, the integrated `pernix-bench` registers
 `cuda/device-only/...` event-timed stages and staged pipelines plus `cuda/host-submit/...` submission timing. Device-only
-measurements keep buffers resident and exclude allocation and transfers. It also registers
+measurements keep buffers resident and exclude allocation and transfers. It registers independent stages, staged and
+fused pipelines, plus
 `cuda/completed-operation/...` host-observed completion latency and
 `cuda/transfer-inclusive/...` pageable-copy reference measurements. These timing modes have different boundaries and
 should not be compared as though they measured the same work. For example, use

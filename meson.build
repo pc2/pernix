@@ -15,6 +15,16 @@ cpp_compiler = meson.get_compiler('cpp')
 host_arch = host_machine.cpu_family()
 compiled_backends = ['scalar']
 
+cuda_enabled = false
+cuda_option = get_option('cuda')
+if not cuda_option.disabled()
+  cuda_enabled = add_languages('cuda', native: false, required: cuda_option)
+endif
+if cuda_enabled
+  cuda_compiler = meson.get_compiler('cuda')
+  cuda_runtime_dep = dependency('cuda', modules: ['cudart'], static: false, required: true)
+endif
+
 fortran_option = get_option('fortran')
 fortran_enabled = false
 if fortran_option.enabled()
@@ -68,6 +78,8 @@ summary({
   'OpenMP production execution': openmp_enabled,
   'Examples': get_option('examples'),
   'Fortran': fortran_enabled,
+  'CUDA device stages': cuda_enabled,
+  'CUDA architectures': cuda_enabled ? ', '.join(get_option('pernix_cuda_architectures')) : 'disabled',
   'LTO': get_option('b_lto'),
   'Sanitizers': get_option('b_sanitize'),
   'Coverage': get_option('b_coverage'),

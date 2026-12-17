@@ -47,19 +47,26 @@ benchmark_cpp_args = []
 if get_option('profiling')
   benchmark_cpp_args += cpp_compiler.get_supported_arguments(['-fno-omit-frame-pointer'])
 endif
-# Keep the large typed benchmark registry practical to cross-compile. The timed stage
-# kernels remain in the release-optimized PERNIX library; this affects only its driver.
-if meson.is_cross_build()
+# The generated typed registry is a large translation unit; ask GCC's collector to
+# trade some compile time for a bounded working set.
+if cpp_compiler.get_id() == 'gcc'
+  benchmark_cpp_args += cpp_compiler.get_supported_arguments([
+    '--param=ggc-min-expand=20', '--param=ggc-min-heapsize=32768',
+  ])
+endif
+# Keep the large typed benchmark registry practical to cross-compile and to build
+# alongside CUDA. Timed stage kernels remain in their independently optimized libraries.
+if meson.is_cross_build() or cuda_enabled
   benchmark_cpp_args += cpp_compiler.get_supported_arguments(['-O0'])
 endif
 
 benchmark_exe = executable(
   'pernix-bench',
-  files('main.cpp', 'runtime_dispatch.cpp'),
+  files('main.cpp', 'runtime_dispatch.cpp') + (cuda_enabled ? files('cuda_bench.cpp') : []),
   benchmark_build_config_header,
   include_directories: include_directories('.', meson.current_build_dir()),
-  dependencies: [pernix_dep, validation_dep, benchmark_dep],
-  cpp_args: benchmark_cpp_args,
+  dependencies: [pernix_dep, validation_dep, benchmark_dep] + (cuda_enabled ? [pernix_cuda_dep] : []),
+  cpp_args: benchmark_cpp_args + (cuda_enabled ? ['-DPERNIX_BENCHMARK_CUDA=1'] : []),
   install: false,
 )
 

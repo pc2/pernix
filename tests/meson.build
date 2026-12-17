@@ -59,6 +59,17 @@ compiled_test_timeout = host_arch in ['aarch64', 'arm64'] ? 900 : 180
 test('pernix-compiled-tests', compiled_tests, protocol: 'gtest', suite: ['unit', 'codec', 'backend', 'matrix', 'cpp-api'],
   timeout: compiled_test_timeout)
 
+if cuda_enabled
+  cuda_tests = executable(
+    'pernix-cuda-tests',
+    files('cuda_tests.cpp'),
+    include_directories: test_include,
+    dependencies: [pernix_dep, pernix_cuda_dep, gtest_dep, validation_dep],
+    install: false,
+  )
+  test('pernix-cuda-tests', cuda_tests, protocol: 'gtest', suite: ['cuda', 'device'], timeout: 900)
+endif
+
 if 'arm64-sve2-stages' in compiled_backends
   sve2_probe = executable(
     'pernix-sve2-probe',

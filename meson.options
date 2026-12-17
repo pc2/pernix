@@ -5,6 +5,8 @@ option('examples', type: 'boolean', value: false, description: 'Build C, C++, an
 option('install', type: 'boolean', value: true, description: 'Install libraries, public headers, and package metadata')
 option('test_block_size', type: 'combo', choices: ['64', '128', '256', '512', '1024'], value: '64', description: 'Block size used by the GoogleTest matrix')
 option('fortran', type: 'feature', value: 'disabled', description: 'Build the optional Fortran bindings')
+option('cuda', type: 'feature', value: 'auto', description: 'Build the optional CUDA device-stage library')
+option('pernix_cuda_architectures', type: 'array', value: ['61'], description: 'CUDA compute capabilities to compile (for example 61,89)')
 
 option('x86_64', type: 'feature', value: 'auto', description: 'Enable x86-64 architecture-specific backends')
 option('x86_avx2', type: 'feature', value: 'auto', description: 'Enable the AVX2 backend when supported by the target compiler')

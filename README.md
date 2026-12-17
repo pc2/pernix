@@ -1270,3 +1270,71 @@ deterministic validation data, JSON metadata, and optional OpenMP measurement. S
 [benchmarks/README.md](benchmarks/README.md) for builds, suites, filters, profiling, and Slurm instructions. The
 separate [historical benchmark repository](https://github.com/pc2/pernix-benchmark) is retained for reproducing prior
 research results; it is not a dependency of the in-tree framework.
+
+## Optional CUDA Device Stages
+
+CUDA support is a separate optional device library. The default `-Dcuda=auto` enables it when Meson finds a CUDA
+compiler; `-Dcuda=disabled` keeps a CPU-only build independent of CUDA development tools and runtime libraries. An
+explicit `-Dcuda=enabled` configuration fails clearly when the compiler is unavailable. CUDA is not considered by the
+CPU dispatcher, and existing host-span calls never allocate or transfer data to a GPU.
+
+The supported development image is `nvidia/cuda:12.9.2-devel-ubuntu24.04`, using CUDA C++20. The initial target is
+Pascal `sm_61`; configure a single or multiple architectures with `-Dpernix_cuda_architectures=61` or
+`-Dpernix_cuda_architectures=61,89`. Each target embeds native code and PTX. CUDA kernels use precise arithmetic with
+contraction disabled and gradual underflow enabled; fast-math is not used.
+
+Build the development image, compile, test, and run the physical-GPU example from the repository root:
+
+```sh
+docker build -f containers/cuda/Dockerfile -t pernix-cuda-dev:12.9.2 .
+scripts/run-cuda-container.sh bash -lc '
+  meson setup /pernix-cache/build/cuda-gcc /workspace \
+    -Dcuda=enabled -Dpernix_cuda_architectures=61 -Dbuildtype=release \
+    -Dtests=enabled -Dbenchmarks=enabled -Dexamples=true
+  meson compile -C /pernix-cache/build/cuda-gcc -j2
+  meson test -C /pernix-cache/build/cuda-gcc --print-errorlogs
+  /pernix-cache/build/cuda-gcc/examples/pernix_example_cuda_foundation
+'
+```
+
+The container wrapper mounts only the checkout and `$HOME/.cache/pernix/cuda-foundation`, where build and validation
+artifacts are kept. It does not mount host credential directories. The complete compiled example is
+[cuda_foundation.cpp](examples/cpp/cuda_foundation.cpp); it discovers the GPU, allocates device buffers, queues
+quantize/pack/unpack/dequantize and staged compression/decompression on an explicit stream, synchronizes, copies the
+result back, checks it, and releases its allocations.
+
+CUDA-specific interfaces are in `<pernix/cuda/cuda.hpp>`. `DeviceSpan<T>` is a non-owning device-memory view: it does
+not allocate, copy, synchronize, or free memory, and it has no host indexing operation. The caller must provide a valid
+device-accessible range for the selected device and keep it alive until queued work finishes. Inputs, outputs, and
+workspace ranges must not overlap. Set the intended current device, then obtain an immutable context with
+`current_execution(execution, stream)`. Device count and architecture are checked when the context is created; each
+enqueue checks that the current device still matches it. PERNIX does not change devices or destroy the caller's stream.
+
+Independent quantization, dequantization, packing, and unpacking accept device-resident buffers. Typed operations
+specialize width and layout at compile time. `RuntimeQuantizer`, `RuntimePacker`, and `RuntimeUnpacker` provide runtime
+selection. Quantization and dequantization take an explicit `RoundingMode`; the host floating-point environment is not
+implicitly transferred to the GPU. Stage calls report checked argument and immediate launch errors without blocking.
+`cuda::synchronize(execution)` waits for that stream and reports asynchronous execution failures; work that already
+launched may have partially modified output on failure.
+
+The explicit rounding modes are `NearestEven` (the default), `Downward`, `Upward`, and `TowardZero`. Both the scale
+multiplication and the floating-point/integer conversion use the requested mode. Device execution does not propagate
+host floating-point exception flags. CUDA tests can be run with `meson test -C build-cuda --suite cuda`; on a build
+without an available CUDA device, those hardware tests are reported as skipped.
+
+`RuntimePipeline<FloatT>` provides basic device-resident staged compression and decompression. It uses caller-owned
+workspace of four bytes per logical value; call `RuntimePipeline<FloatT>::workspace_bytes` to calculate its size.
+Operations on one stream are ordered and may reuse workspace after earlier work in that stream. Concurrent streams
+need separate workspaces or caller-managed synchronization. No hidden host transfer or per-operation device allocation
+is performed. Optimized fused CUDA kernels are deferred to Goal 06b.
+
+When CUDA is compiled and a device passes correctness preflight, the integrated `pernix-bench` registers
+`cuda/device-only/...` event-timed stages and staged pipelines plus `cuda/host-submit/...` submission timing. Device-only
+measurements keep buffers resident and exclude allocation and transfers. It also registers
+`cuda/completed-operation/...` host-observed completion latency and
+`cuda/transfer-inclusive/...` pageable-copy reference measurements. These timing modes have different boundaries and
+should not be compared as though they measured the same work. For example, use
+`pernix-bench --benchmark_filter='^cuda/' --benchmark_min_time=0.1s --benchmark_repetitions=5
+--benchmark_out=cuda.json --benchmark_out_format=json`. The CUDA test binary can also be run through Compute Sanitizer
+`memcheck`, `racecheck`, `initcheck`, and `synccheck` inside the development container. Emulated CPU validation and GPU
+timings are kept separate.

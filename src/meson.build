@@ -46,6 +46,10 @@ else
 endif
 core_sources += files('fusion_dispatch.cpp')
 
+if cuda_enabled
+  subdir('cuda')
+endif
+
 library_compile_args = common_cpp_args + ['-DPERNIX_BUILD_LIB=1'] + backend_definitions
 if openmp_enabled
   library_compile_args += ['-DPERNIX_BUILD_OPENMP_EXECUTOR=1']

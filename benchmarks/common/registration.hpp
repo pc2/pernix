@@ -79,6 +79,9 @@ struct RegistryReport {
 };
 
 std::size_t register_runtime_dispatch_benchmarks(const Options& options);
+#if defined(PERNIX_BENCHMARK_CUDA)
+std::size_t register_cuda_benchmarks();
+#endif
 
 inline void add_filtered(RegistryReport& report, const validation::BackendDescriptor& descriptor, const validation::Operation operation,
                          const validation::AvailabilityReason reason) {
@@ -1360,6 +1363,13 @@ inline RegistryReport register_benchmarks(const Options& options) {
 
     register_stage_benchmarks(report, options);
     report.registered += register_runtime_dispatch_benchmarks(options);
+#if defined(PERNIX_BENCHMARK_CUDA)
+    // CUDA cases allocate device buffers and run a correctness preflight at
+    // registration time. Keep that work opt-in so ordinary CPU benchmark suites
+    // remain CPU-only; a filter containing "cuda" explicitly selects the device suite.
+    if (benchmark::GetBenchmarkFilter().find("cuda") != std::string::npos)
+        report.registered += register_cuda_benchmarks();
+#endif
 
     for (const auto operation :
          {validation::Operation::Quantize, validation::Operation::Dequantize, validation::Operation::Pack, validation::Operation::Unpack}) {

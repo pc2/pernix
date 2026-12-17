@@ -72,3 +72,12 @@ if fortran_enabled
   )
   test('pernix-example-fortran', fortran_example, suite: 'examples')
 endif
+
+if cuda_enabled
+  cuda_foundation_example = executable(
+    'pernix_example_cuda_foundation',
+    files('cpp/cuda_foundation.cpp'),
+    dependencies: [pernix_cuda_dep],
+    install: false,
+  )
+endif

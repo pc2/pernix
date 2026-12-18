@@ -554,6 +554,20 @@ jobs:
       - name: Test debug
         run: meson test -C build-debug --print-errorlogs
 
+      - name: Configure AVX2 fusion debug compile regression
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: >-
+          meson setup build-avx2-fusion-debug --buildtype=debug -Dtests=disabled -Dbenchmarks=disabled
+          -Dopenmp=disabled -Dinstall=false -Dx86_avx2=enabled -Dx86_bmi2=enabled -Darm64=disabled
+
+      - name: Compile AVX2 fusion at -O0
+        run: >-
+          meson compile -C build-avx2-fusion-debug
+          _pernix_x86_avx2_fusion
+          _pernix_x86_avx2_bmi2_fusion
+
       - name: Configure sanitizers
         env:
           CC: ccache gcc

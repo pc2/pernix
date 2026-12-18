@@ -53,11 +53,16 @@ private:
     std::size_t tail_values_ = 0;
 };
 
+template <unsigned Lane>
+static u32 extract_register_lane(const __m256i values) noexcept {
+    return static_cast<u32>(_mm256_extract_epi32(values, static_cast<int>(Lane)));
+}
+
 template <unsigned Bits, unsigned Lanes, unsigned Offset, std::size_t... Indices>
 u64 spread_register(const __m256i values, std::index_sequence<Indices...>) noexcept {
     constexpr unsigned container_width = Bits <= 8U ? 8U : (Bits <= 16U ? 16U : 32U);
     constexpr u64 value_mask = bmi2_stage::low_mask(Bits);
-    return ((static_cast<u64>(static_cast<u32>(_mm256_extract_epi32(values, static_cast<int>(Offset + Indices))) & value_mask)
+    return ((static_cast<u64>(extract_register_lane<Offset + static_cast<unsigned>(Indices)>(values) & value_mask)
              << (Indices * container_width)) | ... | u64{0});
 }
 

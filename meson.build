@@ -80,6 +80,7 @@ summary({
   'Fortran': fortran_enabled,
   'CUDA device stages': cuda_enabled,
   'CUDA architectures': cuda_enabled ? ', '.join(get_option('pernix_cuda_architectures')) : 'disabled',
+  'CUDA device line info': cuda_enabled ? get_option('pernix_cuda_line_info') : false,
   'LTO': get_option('b_lto'),
   'Sanitizers': get_option('b_sanitize'),
   'Coverage': get_option('b_coverage'),

@@ -1,14 +1,20 @@
 #include <pernix/cuda/cuda.hpp>
+#include <pernix/cuda/host_pipeline.hpp>
+#include <pernix/execution_domain.hpp>
+#include <pernix/pipeline.hpp>
 
 #include <benchmark/benchmark.h>
 #include <validation/oracle.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,7 +55,18 @@ struct Context {
     std::byte* workspace{};
     std::size_t workspace_size{};
     std::vector<float> host_input;
+    std::vector<double> host_input64;
     std::vector<std::uint8_t> host_transfer_output;
+    std::vector<float> host_transfer_decoded;
+    std::vector<double> host_transfer_decoded64;
+    std::vector<std::uint8_t> expected_compressed;
+    cuda::PinnedHostBuffer<float> pinned_input;
+    cuda::PinnedHostBuffer<float> pinned_output;
+    cuda::PinnedHostBuffer<std::uint8_t> pinned_compressed;
+    std::unique_ptr<cuda::HostPipelineContext<float>> host_pipeline_one_stream;
+    std::unique_ptr<cuda::HostPipelineContext<float>> host_pipeline_two_streams;
+    std::unique_ptr<cuda::HostPipelineContext<double>> host_pipeline64_one_stream;
+    std::unique_ptr<cuda::HostPipelineContext<double>> host_pipeline64_two_streams;
     int capability{};
     bool ready{};
 
@@ -106,8 +123,10 @@ struct Context {
             cudaMalloc(reinterpret_cast<void**>(&workspace), workspace_size) != cudaSuccess) return false;
 
         host_input.resize(value_count);
+        host_input64.resize(value_count);
         host_transfer_output.resize(packed_bytes);
-        std::vector<double> host_input64(value_count);
+        host_transfer_decoded.resize(value_count);
+        host_transfer_decoded64.resize(value_count);
         std::vector<std::uint32_t> host_raw(value_count);
         for (std::size_t i = 0; i < value_count; ++i) {
             host_input[i] = static_cast<float>(static_cast<int>(i % 211U) - 105) / 8.0F;
@@ -132,6 +151,7 @@ struct Context {
             !validation::compress_oracle<double>(host_input64, bits, block_bytes, 1.0, expected_compressed64) ||
             !validation::pack_raw_values(host_raw, bits, block_bytes, expected_raw_packed)) return false;
         if (expected_compressed64 != expected_compressed) return false;
+        this->expected_compressed = expected_compressed;
         for (std::size_t i = 0; i < value_count; ++i) {
             host_quantized[i] = validation::quantize_oracle(host_input[i], 1.0F, bits);
             expected_signed_f32[i] = static_cast<float>(host_quantized[i]) * 0.25F;
@@ -208,6 +228,67 @@ struct Context {
             actual_unsigned64 != expected_unsigned_f64) return false;
         ready = true;
         return true;
+    }
+};
+
+struct TransferCase {
+    std::size_t bytes{};
+    cuda::OwnedStream owned_stream;
+    cuda::Execution execution{};
+    cudaEvent_t start{};
+    cudaEvent_t stop{};
+    cuda::DeviceBuffer<std::byte> device_source;
+    cuda::DeviceBuffer<std::byte> device_destination;
+    cuda::PinnedHostBuffer<std::byte> pinned_source;
+    cuda::PinnedHostBuffer<std::byte> pinned_destination;
+    std::vector<std::byte> pageable_source;
+    std::vector<std::byte> pageable_destination;
+    int capability{};
+
+    ~TransferCase() {
+        static_cast<void>(owned_stream.synchronize());
+        if (start != nullptr) static_cast<void>(cudaEventDestroy(start));
+        if (stop != nullptr) static_cast<void>(cudaEventDestroy(stop));
+    }
+
+    bool initialize(const std::size_t requested_bytes) {
+        if (requested_bytes == 0) return false;
+        bytes = requested_bytes;
+        int count = 0;
+        cuda::DeviceProperties properties{};
+        if (!cuda::device_count(count) || count == 0 || !cuda::device_properties(0, properties)) return false;
+        capability = properties.major * 10 + properties.minor;
+        if (!owned_stream.create(0) || !cuda::current_execution(execution, owned_stream.get()) ||
+            cudaEventCreate(&start) != cudaSuccess || cudaEventCreate(&stop) != cudaSuccess ||
+            !device_source.reserve(0, bytes) || !device_destination.reserve(0, bytes) ||
+            !pinned_source.reserve(bytes) || !pinned_destination.reserve(bytes)) return false;
+
+        pageable_source.resize(bytes);
+        pageable_destination.resize(bytes);
+        for (std::size_t index = 0; index < bytes; ++index)
+            pageable_source[index] = static_cast<std::byte>((index * 131U + 17U) & 0xffU);
+        std::memcpy(pinned_source.data(), pageable_source.data(), bytes);
+
+        auto status = cuda::copy_to_device_async(device_source.span(),
+            cuda::PinnedHostSpan<const std::byte>{pinned_source.data(), bytes}, execution);
+        if (!status || !owned_stream.synchronize()) return false;
+        status = cuda::copy_to_host_async(pinned_destination.span(),
+            cuda::DeviceSpan<const std::byte>{device_source.data(), bytes}, execution);
+        if (!status || !owned_stream.synchronize() ||
+            std::memcmp(pageable_source.data(), pinned_destination.data(), bytes) != 0) return false;
+
+        status = cuda::copy_to_device(device_destination.span(),
+            cuda::HostSpan<const std::byte>{pageable_source.data(), bytes}, execution);
+        if (!status) return false;
+        status = cuda::copy_to_host(cuda::HostSpan<std::byte>{pageable_destination.data(), bytes},
+            cuda::DeviceSpan<const std::byte>{device_destination.data(), bytes}, execution);
+        if (!status || pageable_destination != pageable_source) return false;
+        status = cuda::copy_device_to_device_async(device_destination.span(),
+            cuda::DeviceSpan<const std::byte>{device_source.data(), bytes}, execution);
+        if (!status || !owned_stream.synchronize()) return false;
+        status = cuda::copy_to_host(cuda::HostSpan<std::byte>{pageable_destination.data(), bytes},
+            cuda::DeviceSpan<const std::byte>{device_destination.data(), bytes}, execution);
+        return status.ok() && pageable_destination == pageable_source;
     }
 };
 
@@ -320,6 +401,494 @@ void run_transfer_timing(benchmark::State& state, const std::shared_ptr<Context>
     state.counters["work_values"] = context->value_count;
 }
 
+template <typename FloatT>
+void run_host_pipeline_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
+                              cuda::HostPipelineContext<FloatT>& pipeline,
+                              const std::vector<FloatT>& input) {
+    for (auto _ : state) {
+        (void)_;
+        const auto before = std::chrono::steady_clock::now();
+        const auto status = pipeline.compress(
+            {input.data(), input.size()},
+            {context->host_transfer_output.data(), context->host_transfer_output.size()},
+            context->codec_block_count, FloatT{1});
+        const auto after = std::chrono::steady_clock::now();
+        if (!status) {
+            state.SkipWithError(status.message());
+            break;
+        }
+        state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count));
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(
+        context->value_count * sizeof(FloatT) + context->packed_bytes));
+    state.counters["gpu_cc"] = context->capability;
+    state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
+    state.counters["streams"] = pipeline.info().stream_count;
+    state.counters["max_blocks_per_chunk"] = pipeline.info().max_codec_blocks_per_chunk;
+    state.counters["chunks"] = context->codec_block_count / pipeline.info().max_codec_blocks_per_chunk +
+        (context->codec_block_count % pipeline.info().max_codec_blocks_per_chunk != 0 ? 1 : 0);
+    state.counters["device_bytes"] = pipeline.info().total_device_bytes;
+    state.counters["pinned_bytes"] = pipeline.info().total_pinned_bytes;
+    state.counters["device_bytes_per_slot"] = pipeline.info().device_bytes_per_slot;
+    state.counters["pinned_bytes_per_slot"] = pipeline.info().pinned_bytes_per_slot;
+    state.counters["async_engine_count"] = pipeline.info().async_engine_count;
+    state.counters["concurrent_kernels"] = pipeline.info().concurrent_kernels ? 1 : 0;
+    state.counters["kernels_per_chunk"] = pipeline.info().strategy == cuda::PipelineStrategy::Fused ? 1 : 2;
+}
+
+template <typename FloatT>
+void run_host_pipeline_decompress_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
+                                         cuda::HostPipelineContext<FloatT>& pipeline,
+                                         std::vector<FloatT>& output) {
+    const FloatT scale = FloatT{1} / static_cast<FloatT>(validation::signed_maximum(context->bits));
+    for (auto _ : state) {
+        (void)_;
+        const auto before = std::chrono::steady_clock::now();
+        const auto status = pipeline.decompress(
+            {context->expected_compressed.data(), context->expected_compressed.size()},
+            {output.data(), output.size()},
+            context->codec_block_count, scale, true);
+        const auto after = std::chrono::steady_clock::now();
+        if (!status) {
+            state.SkipWithError(status.message());
+            break;
+        }
+        state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count));
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(context->packed_bytes +
+                                                                          context->value_count * sizeof(FloatT)));
+    state.counters["gpu_cc"] = context->capability;
+    state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
+    state.counters["streams"] = pipeline.info().stream_count;
+    state.counters["max_blocks_per_chunk"] = pipeline.info().max_codec_blocks_per_chunk;
+    state.counters["chunks"] = context->codec_block_count / pipeline.info().max_codec_blocks_per_chunk +
+        (context->codec_block_count % pipeline.info().max_codec_blocks_per_chunk != 0 ? 1 : 0);
+    state.counters["device_bytes"] = pipeline.info().total_device_bytes;
+    state.counters["pinned_bytes"] = pipeline.info().total_pinned_bytes;
+    state.counters["device_bytes_per_slot"] = pipeline.info().device_bytes_per_slot;
+    state.counters["pinned_bytes_per_slot"] = pipeline.info().pinned_bytes_per_slot;
+    state.counters["async_engine_count"] = pipeline.info().async_engine_count;
+    state.counters["concurrent_kernels"] = pipeline.info().concurrent_kernels ? 1 : 0;
+    state.counters["kernels_per_chunk"] = pipeline.info().strategy == cuda::PipelineStrategy::Fused ? 1 : 2;
+}
+
+void run_pinned_host_pipeline_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
+                                     cuda::HostPipelineContext<float>& pipeline, const bool compressing) {
+    const float scale = 1.0F / static_cast<float>(validation::signed_maximum(context->bits));
+    for (auto _ : state) {
+        (void)_;
+        const auto before = std::chrono::steady_clock::now();
+        auto status = compressing
+            ? pipeline.enqueue_compress(
+                  cuda::PinnedHostSpan<const float>{context->pinned_input.data(), context->value_count},
+                  context->pinned_compressed.span(), context->codec_block_count, 1.0F)
+            : pipeline.enqueue_decompress(
+                  cuda::PinnedHostSpan<const std::uint8_t>{context->pinned_compressed.data(), context->packed_bytes},
+                  context->pinned_output.span(), context->codec_block_count, scale, true);
+        if (status) status = pipeline.wait();
+        const auto after = std::chrono::steady_clock::now();
+        if (!status) {
+            state.SkipWithError(status.message());
+            break;
+        }
+        state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count));
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count * sizeof(float) +
+                                                                          context->packed_bytes));
+    state.counters["gpu_cc"] = context->capability;
+    state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
+    state.counters["chunks"] = context->codec_block_count / pipeline.info().max_codec_blocks_per_chunk +
+        (context->codec_block_count % pipeline.info().max_codec_blocks_per_chunk != 0 ? 1 : 0);
+    state.counters["host_staging_copies"] = 0;
+}
+
+template <typename FloatT>
+void run_cpu_host_pipeline_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
+                                  const pernix::RuntimePipelineDispatcher& dispatcher, const bool compressing,
+                                  const std::vector<FloatT>& input, std::vector<FloatT>& output) {
+    const FloatT scale = FloatT{1} / static_cast<FloatT>(validation::signed_maximum(context->bits));
+    for (auto _ : state) {
+        (void)_;
+        pernix_status status = PERNIX_STATUS_OK;
+        const auto before = std::chrono::steady_clock::now();
+        if (compressing) {
+            status = dispatcher.compress_blocks<FloatT>(
+                input, FloatT{1}, context->host_transfer_output, context->codec_block_count);
+        } else {
+            status = dispatcher.decompress_blocks<FloatT>(
+                context->expected_compressed, scale, output,
+                context->codec_block_count, true);
+        }
+        const auto after = std::chrono::steady_clock::now();
+        if (status != PERNIX_STATUS_OK) {
+            state.SkipWithError("matched CPU host pipeline failed");
+            break;
+        }
+        state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count));
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count * sizeof(FloatT) +
+                                                                          context->packed_bytes));
+    state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
+    state.counters["execution_workers"] = 1;
+    state.SetLabel(std::string(dispatcher.implementation_name()));
+}
+
+cuda::HostPipelineConfig make_host_pipeline_config(const Context& context, const unsigned streams) {
+    cuda::HostPipelineConfig config{};
+    config.device_ordinal = 0;
+    config.bit_width = context.bits;
+    config.block_bytes = context.block_bytes;
+    config.strategy = cuda::PipelineStrategy::Fused;
+    config.target_chunk_uncompressed_bytes = context.block_bytes == 1024 ? 4U * 1024U * 1024U : 16U * 1024U;
+    config.device_memory_budget_bytes = 64U * 1024U * 1024U;
+    config.pinned_memory_budget_bytes = 64U * 1024U * 1024U;
+    config.device_memory_reserve_bytes = 256U * 1024U * 1024U;
+    config.stream_count = streams;
+    return config;
+}
+
+void run_cold_host_pipeline_timing(benchmark::State& state, const std::shared_ptr<Context>& context) {
+    for (auto _ : state) {
+        (void)_;
+        cuda::HostPipelineContext<float> pipeline;
+        const auto before = std::chrono::steady_clock::now();
+        auto status = pipeline.create(make_host_pipeline_config(*context, 1));
+        if (status) status = pipeline.compress(
+            {context->host_input.data(), context->host_input.size()},
+            {context->host_transfer_output.data(), context->host_transfer_output.size()},
+            context->codec_block_count, 1.0F);
+        if (status) status = pipeline.reset();
+        const auto after = std::chrono::steady_clock::now();
+        if (!status) {
+            state.SkipWithError(status.message());
+            break;
+        }
+        state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+        if (context->host_transfer_output != context->expected_compressed) {
+            state.SkipWithError("cold host-facing CUDA result differs from the CPU oracle");
+            break;
+        }
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count));
+    state.counters["gpu_cc"] = context->capability;
+    state.counters["codec_block_bytes"] = context->block_bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
+    state.counters["resource_allocations_per_operation"] = 1;
+}
+
+enum class TransferCopyKind { PageableH2D, PageableD2H, PinnedH2D, PinnedD2H, DeviceToDevice,
+                              HostToPinned, PinnedToHost };
+
+void run_sized_transfer_timing(benchmark::State& state, const std::shared_ptr<TransferCase>& transfer,
+                               const TransferCopyKind kind) {
+    for (auto _ : state) {
+        (void)_;
+        cuda::Status status{};
+        if (kind == TransferCopyKind::PageableH2D || kind == TransferCopyKind::PageableD2H) {
+            const auto before = std::chrono::steady_clock::now();
+            if (kind == TransferCopyKind::PageableH2D) {
+                status = cuda::copy_to_device(transfer->device_destination.span(),
+                    cuda::HostSpan<const std::byte>{transfer->pageable_source.data(), transfer->bytes},
+                    transfer->execution);
+            } else {
+                status = cuda::copy_to_host(
+                    cuda::HostSpan<std::byte>{transfer->pageable_destination.data(), transfer->bytes},
+                    cuda::DeviceSpan<const std::byte>{transfer->device_source.data(), transfer->bytes},
+                    transfer->execution);
+            }
+            const auto after = std::chrono::steady_clock::now();
+            if (!status) {
+                state.SkipWithError(status.message());
+                break;
+            }
+            state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+        } else if (kind == TransferCopyKind::HostToPinned || kind == TransferCopyKind::PinnedToHost) {
+            const auto before = std::chrono::steady_clock::now();
+            if (kind == TransferCopyKind::HostToPinned)
+                std::memcpy(transfer->pinned_source.data(), transfer->pageable_source.data(), transfer->bytes);
+            else
+                std::memcpy(transfer->pageable_destination.data(), transfer->pinned_source.data(), transfer->bytes);
+            const auto after = std::chrono::steady_clock::now();
+            benchmark::DoNotOptimize(transfer->pageable_destination.data());
+            state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+        } else {
+            if (cudaEventRecord(transfer->start, transfer->execution.stream()) != cudaSuccess) {
+                state.SkipWithError("failed to record transfer start event");
+                break;
+            }
+            if (kind == TransferCopyKind::PinnedH2D) {
+                status = cuda::copy_to_device_async(transfer->device_destination.span(),
+                    cuda::PinnedHostSpan<const std::byte>{transfer->pinned_source.data(), transfer->bytes},
+                    transfer->execution);
+            } else if (kind == TransferCopyKind::PinnedD2H) {
+                status = cuda::copy_to_host_async(transfer->pinned_destination.span(),
+                    cuda::DeviceSpan<const std::byte>{transfer->device_source.data(), transfer->bytes},
+                    transfer->execution);
+            } else {
+                status = cuda::copy_device_to_device_async(transfer->device_destination.span(),
+                    cuda::DeviceSpan<const std::byte>{transfer->device_source.data(), transfer->bytes},
+                    transfer->execution);
+            }
+            if (!status || cudaEventRecord(transfer->stop, transfer->execution.stream()) != cudaSuccess ||
+                cudaEventSynchronize(transfer->stop) != cudaSuccess) {
+                state.SkipWithError(status ? "transfer event completion failed" : status.message());
+                break;
+            }
+            float elapsed_ms = 0.0F;
+            if (cudaEventElapsedTime(&elapsed_ms, transfer->start, transfer->stop) != cudaSuccess) {
+                state.SkipWithError("failed to read transfer event time");
+                break;
+            }
+            state.SetIterationTime(static_cast<double>(elapsed_ms) / 1000.0);
+        }
+    }
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(transfer->bytes));
+    state.counters["transfer_bytes"] = static_cast<double>(transfer->bytes);
+    state.counters["gpu_cc"] = transfer->capability;
+    state.counters["completed_operation"] =
+        kind == TransferCopyKind::PageableH2D || kind == TransferCopyKind::PageableD2H ? 1.0 : 0.0;
+}
+
+void register_sized_transfer(std::size_t& registered, const std::shared_ptr<TransferCase>& transfer,
+                             std::string name, const TransferCopyKind kind) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name.c_str(), [transfer, kind](benchmark::State& state) {
+        run_sized_transfer_timing(state, transfer, kind);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+void register_transfer_size_matrix(std::size_t& registered) {
+    constexpr std::array<std::size_t, 8> sizes{
+        4U * 1024U, 32U * 1024U, 256U * 1024U, 1U * 1024U * 1024U,
+        4U * 1024U * 1024U, 16U * 1024U * 1024U, 64U * 1024U * 1024U,
+        256U * 1024U * 1024U};
+    for (const auto bytes : sizes) {
+        auto transfer = std::make_shared<TransferCase>();
+        if (!transfer->initialize(bytes)) {
+            std::fprintf(stderr, "PERNIX transfer benchmark unavailable for %zu bytes\n", bytes);
+            continue;
+        }
+        const auto suffix = "/bytes:" + std::to_string(bytes);
+        register_sized_transfer(registered, transfer,
+            "cuda/transfer/pageable/h2d/completed" + suffix, TransferCopyKind::PageableH2D);
+        register_sized_transfer(registered, transfer,
+            "cuda/transfer/pageable/d2h/completed" + suffix, TransferCopyKind::PageableD2H);
+        register_sized_transfer(registered, transfer,
+            "cuda/transfer/pinned/h2d/device-only" + suffix, TransferCopyKind::PinnedH2D);
+        register_sized_transfer(registered, transfer,
+            "cuda/transfer/pinned/d2h/device-only" + suffix, TransferCopyKind::PinnedD2H);
+        register_sized_transfer(registered, transfer,
+            "cuda/transfer/device-to-device/device-only" + suffix, TransferCopyKind::DeviceToDevice);
+        register_sized_transfer(registered, transfer,
+            "cuda/staging/host-to-pinned/cpu-copy" + suffix, TransferCopyKind::HostToPinned);
+        register_sized_transfer(registered, transfer,
+            "cuda/staging/pinned-to-host/cpu-copy" + suffix, TransferCopyKind::PinnedToHost);
+    }
+}
+
+void run_transfer_copy_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
+                              const TransferCopyKind kind) {
+    const auto input_bytes = context->value_count * sizeof(float);
+    for (auto _ : state) {
+        (void)_;
+        if (kind == TransferCopyKind::PageableH2D || kind == TransferCopyKind::PageableD2H ||
+            kind == TransferCopyKind::HostToPinned ||
+            kind == TransferCopyKind::PinnedToHost) {
+            const auto before = std::chrono::steady_clock::now();
+            cuda::Status status{};
+            if (kind == TransferCopyKind::PageableH2D) {
+                status = cuda::copy_to_device({context->input, context->value_count},
+                    cuda::HostSpan<const float>{context->host_input.data(), context->host_input.size()},
+                    context->execution);
+            } else if (kind == TransferCopyKind::PageableD2H) {
+                status = cuda::copy_to_host({context->host_input.data(), context->host_input.size()},
+                    cuda::DeviceSpan<const float>{context->input, context->value_count}, context->execution);
+            } else if (kind == TransferCopyKind::HostToPinned) {
+                std::memcpy(context->pinned_input.data(), context->host_input.data(), input_bytes);
+            } else {
+                std::memcpy(context->host_input.data(), context->pinned_output.data(), input_bytes);
+            }
+            const auto after = std::chrono::steady_clock::now();
+            if (!status) {
+                state.SkipWithError(status.message());
+                break;
+            }
+            state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+        } else {
+            if (cudaEventRecord(context->start, context->stream) != cudaSuccess) {
+                state.SkipWithError("failed to record transfer start event");
+                break;
+            }
+            cuda::Status status{};
+            if (kind == TransferCopyKind::PinnedH2D) {
+                status = cuda::copy_to_device_async({context->input, context->value_count},
+                    cuda::PinnedHostSpan<const float>{context->pinned_input.data(), context->pinned_input.size()},
+                    context->execution);
+            } else if (kind == TransferCopyKind::PinnedD2H) {
+                status = cuda::copy_to_host_async(context->pinned_output.span(),
+                    cuda::DeviceSpan<const float>{context->input, context->value_count}, context->execution);
+            } else {
+                const auto error = cudaMemcpyAsync(context->decoded, context->input, input_bytes,
+                                                   cudaMemcpyDeviceToDevice, context->stream);
+                if (error != cudaSuccess) status = {cuda::StatusCode::RuntimeFailure, error};
+            }
+            if (!status || cudaEventRecord(context->stop, context->stream) != cudaSuccess ||
+                cudaEventSynchronize(context->stop) != cudaSuccess) {
+                state.SkipWithError(status ? "transfer event completion failed" : status.message());
+                break;
+            }
+            float elapsed_ms = 0.0F;
+            if (cudaEventElapsedTime(&elapsed_ms, context->start, context->stop) != cudaSuccess) {
+                state.SkipWithError("failed to read transfer event time");
+                break;
+            }
+            state.SetIterationTime(static_cast<double>(elapsed_ms) / 1000.0);
+        }
+    }
+    const std::size_t bytes = input_bytes;
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(context->value_count));
+    state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(bytes));
+    state.counters["gpu_cc"] = context->capability;
+    state.counters["transfer_bytes"] = bytes;
+    state.counters["codec_blocks"] = context->codec_block_count;
+}
+
+void run_allocation_timing(benchmark::State& state, const std::shared_ptr<Context>& context,
+                           const bool pinned) {
+    for (auto _ : state) {
+        (void)_;
+        const auto before = std::chrono::steady_clock::now();
+        cuda::Status status{};
+        if (pinned) {
+            cuda::PinnedHostBuffer<std::byte> allocation;
+            status = allocation.reserve(context->value_count * sizeof(float));
+            if (status) status = allocation.reset();
+        } else {
+            cuda::DeviceBuffer<std::byte> allocation;
+            status = allocation.reserve(0, context->value_count * sizeof(float));
+            if (status) status = allocation.reset();
+        }
+        const auto after = std::chrono::steady_clock::now();
+        if (!status) {
+            state.SkipWithError(status.message());
+            break;
+        }
+        state.SetIterationTime(std::chrono::duration<double>(after - before).count());
+    }
+    state.counters["allocation_bytes"] = context->value_count * sizeof(float);
+    state.counters["gpu_cc"] = context->capability;
+}
+
+bool prepare_host_pipeline_benchmarks(const std::shared_ptr<Context>& context) {
+    const bool small_layout = context->block_bytes == 64 &&
+        (context->codec_block_count == codec_blocks || context->codec_block_count == 1);
+    const bool large_layout = context->block_bytes == 1024 &&
+        (context->codec_block_count == codec_blocks || context->codec_block_count == 8192);
+    if (context->bits != 12 || (!small_layout && !large_layout)) return false;
+    auto config = make_host_pipeline_config(*context, 1);
+    context->host_pipeline_one_stream = std::make_unique<cuda::HostPipelineContext<float>>();
+    if (!context->host_pipeline_one_stream->create(config)) return false;
+    config.stream_count = 2;
+    context->host_pipeline_two_streams = std::make_unique<cuda::HostPipelineContext<float>>();
+    if (!context->host_pipeline_two_streams->create(config)) return false;
+
+    if (!context->pinned_input.reserve(context->value_count) ||
+        !context->pinned_output.reserve(context->value_count) ||
+        !context->pinned_compressed.reserve(context->packed_bytes)) return false;
+    std::memcpy(context->pinned_input.data(), context->host_input.data(), context->value_count * sizeof(float));
+    std::memcpy(context->pinned_compressed.data(), context->expected_compressed.data(), context->packed_bytes);
+
+    std::vector<std::uint8_t> actual(context->packed_bytes);
+    if (!context->host_pipeline_one_stream->compress(
+            {context->host_input.data(), context->host_input.size()}, {actual.data(), actual.size()},
+            context->codec_block_count, 1.0F) || actual != context->expected_compressed) return false;
+    if (!context->host_pipeline_two_streams->compress(
+            {context->host_input.data(), context->host_input.size()}, {actual.data(), actual.size()},
+            context->codec_block_count, 1.0F) || actual != context->expected_compressed) return false;
+    if (context->block_bytes == 64 && context->codec_block_count == codec_blocks) {
+        const auto status = cuda::copy_to_device_async(
+            {context->input, context->value_count},
+            cuda::PinnedHostSpan<const float>{context->pinned_input.data(), context->pinned_input.size()},
+            context->execution);
+        if (!status || !cuda::synchronize(context->execution)) return false;
+        if (!cuda::copy_to_host_async(context->pinned_output.span(),
+                cuda::DeviceSpan<const float>{context->input, context->value_count}, context->execution) ||
+            !cuda::synchronize(context->execution)) return false;
+        if (!std::equal(context->host_input.begin(), context->host_input.end(), context->pinned_output.data())) return false;
+    }
+    if (!context->host_pipeline_one_stream->enqueue_compress(
+            context->pinned_input.span(), context->pinned_compressed.span(), context->codec_block_count, 1.0F) ||
+        !context->host_pipeline_one_stream->wait() ||
+        !std::equal(context->expected_compressed.begin(), context->expected_compressed.end(),
+                    context->pinned_compressed.data())) return false;
+    if (!context->host_pipeline_one_stream->enqueue_decompress(
+            cuda::PinnedHostSpan<const std::uint8_t>{context->pinned_compressed.data(), context->packed_bytes},
+            context->pinned_output.span(), context->codec_block_count,
+            1.0F / static_cast<float>(validation::signed_maximum(context->bits)), true) ||
+        !context->host_pipeline_one_stream->wait()) return false;
+    std::vector<float> expected_output(context->value_count);
+    if (!validation::dequantize_oracle<float>(context->expected_compressed, context->bits, context->block_bytes,
+            context->codec_block_count, 1.0F / static_cast<float>(validation::signed_maximum(context->bits)),
+            true, expected_output) ||
+        !std::equal(expected_output.begin(), expected_output.end(), context->pinned_output.data())) return false;
+    if (!context->host_pipeline_one_stream->decompress(
+            {context->expected_compressed.data(), context->expected_compressed.size()},
+            {context->host_transfer_decoded.data(), context->host_transfer_decoded.size()},
+            context->codec_block_count, 1.0F / static_cast<float>(validation::signed_maximum(context->bits)), true) ||
+        context->host_transfer_decoded != expected_output ||
+        !context->host_pipeline_two_streams->decompress(
+            {context->expected_compressed.data(), context->expected_compressed.size()},
+            {context->host_transfer_decoded.data(), context->host_transfer_decoded.size()},
+            context->codec_block_count, 1.0F / static_cast<float>(validation::signed_maximum(context->bits)), true) ||
+        context->host_transfer_decoded != expected_output) return false;
+    return true;
+}
+
+bool prepare_host_pipeline64_benchmarks(const std::shared_ptr<Context>& context) {
+    if (context->bits != 12 ||
+        !((context->block_bytes == 64 &&
+           (context->codec_block_count == codec_blocks || context->codec_block_count == 1)) ||
+          (context->block_bytes == 1024 &&
+           (context->codec_block_count == codec_blocks || context->codec_block_count == 8192)))) return false;
+    auto config = make_host_pipeline_config(*context, 1);
+    context->host_pipeline64_one_stream = std::make_unique<cuda::HostPipelineContext<double>>();
+    if (!context->host_pipeline64_one_stream->create(config)) return false;
+    config.stream_count = 2;
+    context->host_pipeline64_two_streams = std::make_unique<cuda::HostPipelineContext<double>>();
+    if (!context->host_pipeline64_two_streams->create(config)) return false;
+
+    std::vector<std::uint8_t> actual(context->packed_bytes);
+    if (!context->host_pipeline64_one_stream->compress(
+            {context->host_input64.data(), context->host_input64.size()}, {actual.data(), actual.size()},
+            context->codec_block_count, 1.0) || actual != context->expected_compressed) return false;
+    if (!context->host_pipeline64_two_streams->compress(
+            {context->host_input64.data(), context->host_input64.size()}, {actual.data(), actual.size()},
+            context->codec_block_count, 1.0) || actual != context->expected_compressed) return false;
+
+    const double scale = 1.0 / static_cast<double>(validation::signed_maximum(context->bits));
+    std::vector<double> expected(context->value_count);
+    if (!validation::dequantize_oracle<double>(context->expected_compressed, context->bits, context->block_bytes,
+            context->codec_block_count, scale, true, expected) ||
+        !context->host_pipeline64_one_stream->decompress(
+            {context->expected_compressed.data(), context->expected_compressed.size()},
+            {context->host_transfer_decoded64.data(), context->host_transfer_decoded64.size()},
+            context->codec_block_count, scale, true) || context->host_transfer_decoded64 != expected ||
+        !context->host_pipeline64_two_streams->decompress(
+            {context->expected_compressed.data(), context->expected_compressed.size()},
+            {context->host_transfer_decoded64.data(), context->host_transfer_decoded64.size()},
+            context->codec_block_count, scale, true) || context->host_transfer_decoded64 != expected) return false;
+    return true;
+}
+
 cuda::Status quantize(Context& c) { return cuda::RuntimeQuantizer<float>::enqueue({c.input, c.value_count}, 1.0F, c.bits, {c.quantized, c.value_count}, c.execution); }
 cuda::Status quantize_f64(Context& c) { return cuda::RuntimeQuantizer<double>::enqueue({c.input64, c.value_count}, 1.0, c.bits, {c.quantized, c.value_count}, c.execution); }
 cuda::Status dequantize(Context& c) { return cuda::Dequantizer<float>::signed_values({c.quantized, c.value_count}, 0.25F, {c.decoded, c.value_count}, c.execution); }
@@ -376,6 +945,134 @@ void register_transfer(std::size_t& registered, const std::shared_ptr<Context>& 
     benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
     ++registered;
 }
+
+template <typename FloatT>
+void register_host_pipeline(std::size_t& registered, const std::shared_ptr<Context>& context,
+                            const char* name, cuda::HostPipelineContext<FloatT>& pipeline,
+                            const std::vector<FloatT>& input) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, &pipeline, &input](benchmark::State& state) {
+        run_host_pipeline_timing(state, context, pipeline, input);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+template <typename FloatT>
+void register_host_pipeline_decompress(std::size_t& registered, const std::shared_ptr<Context>& context,
+                                       const char* name, cuda::HostPipelineContext<FloatT>& pipeline,
+                                       std::vector<FloatT>& output) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, &pipeline, &output](benchmark::State& state) {
+        run_host_pipeline_decompress_timing(state, context, pipeline, output);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+void register_pinned_host_pipeline(std::size_t& registered, const std::shared_ptr<Context>& context,
+                                   const char* name, cuda::HostPipelineContext<float>& pipeline,
+                                   const bool compressing) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, &pipeline, compressing](benchmark::State& state) {
+        run_pinned_host_pipeline_timing(state, context, pipeline, compressing);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+template <typename FloatT>
+void register_cpu_host_pipeline(std::size_t& registered, const std::shared_ptr<Context>& context,
+                                const char* name, const pernix::RuntimePipelineDispatcher dispatcher,
+                                const bool compressing, const std::vector<FloatT>& input,
+                                std::vector<FloatT>& output) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(
+        name, [context, dispatcher, compressing, &input, &output](benchmark::State& state) {
+        run_cpu_host_pipeline_timing(state, context, dispatcher, compressing, input, output);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+void register_cold_host_pipeline(std::size_t& registered, const std::shared_ptr<Context>& context,
+                                 const char* name) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context](benchmark::State& state) {
+        run_cold_host_pipeline_timing(state, context);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+void register_transfer_copy(std::size_t& registered, const std::shared_ptr<Context>& context,
+                            const char* name, const TransferCopyKind kind) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, kind](benchmark::State& state) {
+        run_transfer_copy_timing(state, context, kind);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+void register_allocation(std::size_t& registered, const std::shared_ptr<Context>& context,
+                         const char* name, const bool pinned) {
+    auto* benchmark_case = benchmark::RegisterBenchmark(name, [context, pinned](benchmark::State& state) {
+        run_allocation_timing(state, context, pinned);
+    });
+    benchmark_case->UseManualTime()->Unit(benchmark::kNanosecond);
+    ++registered;
+}
+
+void register_execution_selection(std::size_t& registered) {
+    auto* host_default = benchmark::RegisterBenchmark(
+        "runtime/execution-domain-selection/host-default", [](benchmark::State& state) {
+            pernix::execution::DomainRequest request{};
+            request.preference = pernix::execution::DomainPreference::Automatic;
+            for (auto _ : state) {
+                (void)_;
+                const auto selection = pernix::execution::select_domain(request);
+                benchmark::DoNotOptimize(&selection);
+            }
+        });
+    host_default->Unit(benchmark::kNanosecond);
+    ++registered;
+
+    auto* cuda_opt_in = benchmark::RegisterBenchmark(
+        "runtime/execution-domain-selection/opt-in-cuda", [](benchmark::State& state) {
+            pernix::execution::DomainRequest request{};
+            request.preference = pernix::execution::DomainPreference::Automatic;
+            request.cuda_compiled = true;
+            request.cuda_runtime_available = true;
+            request.cuda_device_available = true;
+            request.cuda_compatible = true;
+            request.permit_cuda_offload = true;
+            request.permit_transfers = true;
+            for (auto _ : state) {
+                (void)_;
+                const auto selection = pernix::execution::select_domain(request);
+                benchmark::DoNotOptimize(&selection);
+            }
+        });
+    cuda_opt_in->Unit(benchmark::kNanosecond);
+    ++registered;
+
+    auto* cpu_pipeline = benchmark::RegisterBenchmark(
+        "runtime/cpu-pipeline-selection/scalar-staged", [](benchmark::State& state) {
+            pernix::RuntimePipelineRequest request{};
+            request.bit_width = 12;
+            request.block_bytes = 64;
+            request.numerical_backend = pernix::StageBackend::Scalar;
+            request.integer_backend = pernix::StageBackend::Scalar;
+            request.strategy = pernix::PipelineStrategy::Staged;
+            for (auto _ : state) {
+                (void)_;
+                pernix::RuntimePipelineDispatcher dispatcher;
+                const auto status = pernix::RuntimePipelineDispatcher::create(request, dispatcher);
+                if (status != PERNIX_STATUS_OK) {
+                    state.SkipWithError("scalar runtime pipeline selection failed");
+                    break;
+                }
+                benchmark::DoNotOptimize(dispatcher);
+            }
+        });
+    cpu_pipeline->Unit(benchmark::kNanosecond);
+    ++registered;
+}
 }  // namespace
 
 std::size_t register_cuda_benchmarks() {
@@ -403,6 +1100,7 @@ std::size_t register_cuda_benchmarks() {
     benchmark::AddCustomContext("cuda_total_memory", std::to_string(total_device_memory));
 
     std::size_t registered = 0;
+    register_execution_selection(registered);
     const auto register_context = [&registered](const std::shared_ptr<Context>& context) {
         const auto suffix = std::string("bits:") + std::to_string(context->bits) + "/block:" +
                             std::to_string(context->block_bytes);
@@ -456,6 +1154,130 @@ std::size_t register_cuda_benchmarks() {
         register_submission(registered, context, named("cuda/host-submit/quantize/f32/").c_str(), quantize);
         register_completed(registered, context, named("cuda/completed-operation/staged-compress/f32/").c_str(), compress);
         register_transfer(registered, context, named("cuda/transfer-inclusive/staged-compress/f32/pageable/").c_str());
+        if (prepare_host_pipeline_benchmarks(context)) {
+            pernix::RuntimePipelineRequest cpu_request{};
+            cpu_request.bit_width = static_cast<std::uint8_t>(context->bits);
+            cpu_request.block_bytes = static_cast<std::uint32_t>(context->block_bytes);
+            cpu_request.numerical_backend = pernix::StageBackend::X86Avx2;
+            cpu_request.integer_backend = pernix::StageBackend::X86Bmi2;
+            cpu_request.strategy = pernix::PipelineStrategy::Fused;
+            pernix::RuntimePipelineDispatcher cpu_dispatcher;
+            if (pernix::RuntimePipelineDispatcher::create(cpu_request, cpu_dispatcher) == PERNIX_STATUS_OK) {
+                std::vector<std::uint8_t> cpu_bytes(context->packed_bytes);
+                std::vector<float> cpu_values(context->value_count);
+                const float scale = 1.0F / static_cast<float>(validation::signed_maximum(context->bits));
+                std::vector<float> expected_values(context->value_count);
+                const bool cpu_preflight =
+                    cpu_dispatcher.compress_blocks<float>(
+                        std::span<const float>{context->host_input.data(), context->host_input.size()}, 1.0F,
+                        std::span<std::uint8_t>{cpu_bytes.data(), cpu_bytes.size()},
+                        static_cast<std::uint32_t>(context->codec_block_count)) ==
+                            PERNIX_STATUS_OK && cpu_bytes == context->expected_compressed &&
+                    validation::dequantize_oracle<float>(context->expected_compressed, context->bits,
+                        context->block_bytes, context->codec_block_count, scale, true, expected_values) &&
+                    cpu_dispatcher.decompress_blocks<float>(
+                        std::span<const std::uint8_t>{context->expected_compressed.data(), context->expected_compressed.size()},
+                        scale, std::span<float>{cpu_values.data(), cpu_values.size()},
+                        static_cast<std::uint32_t>(context->codec_block_count), true) ==
+                            PERNIX_STATUS_OK && cpu_values == expected_values;
+                if (cpu_preflight) {
+                    register_cpu_host_pipeline(registered, context,
+                        named("cpu/end-to-end/compress/f32/avx2-bmi2/fused/host-resident/warm/reusable/").c_str(),
+                        cpu_dispatcher, true, context->host_input, context->host_transfer_decoded);
+                    register_cpu_host_pipeline(registered, context,
+                        named("cpu/end-to-end/decompress/f32/signed/avx2-bmi2/fused/host-resident/warm/reusable/").c_str(),
+                        cpu_dispatcher, false, context->host_input, context->host_transfer_decoded);
+                } else {
+                    std::fprintf(stderr, "PERNIX matched CPU benchmark preflight failed at block size %u\n",
+                                 context->block_bytes);
+                }
+
+                std::vector<std::uint8_t> cpu_bytes64(context->packed_bytes);
+                std::vector<double> cpu_values64(context->value_count);
+                const double scale64 = 1.0 / static_cast<double>(validation::signed_maximum(context->bits));
+                std::vector<double> expected_values64(context->value_count);
+                const bool cpu_preflight64 =
+                    cpu_dispatcher.compress_blocks<double>(
+                        std::span<const double>{context->host_input64.data(), context->host_input64.size()}, 1.0,
+                        std::span<std::uint8_t>{cpu_bytes64.data(), cpu_bytes64.size()},
+                        static_cast<std::uint32_t>(context->codec_block_count)) ==
+                            PERNIX_STATUS_OK && cpu_bytes64 == context->expected_compressed &&
+                    validation::dequantize_oracle<double>(context->expected_compressed, context->bits,
+                        context->block_bytes, context->codec_block_count, scale64, true, expected_values64) &&
+                    cpu_dispatcher.decompress_blocks<double>(
+                        std::span<const std::uint8_t>{context->expected_compressed.data(), context->expected_compressed.size()},
+                        scale64, std::span<double>{cpu_values64.data(), cpu_values64.size()},
+                        static_cast<std::uint32_t>(context->codec_block_count), true) ==
+                            PERNIX_STATUS_OK && cpu_values64 == expected_values64;
+                if (cpu_preflight64) {
+                    register_cpu_host_pipeline(registered, context,
+                        named("cpu/end-to-end/compress/f64/avx2-bmi2/fused/host-resident/warm/reusable/").c_str(),
+                        cpu_dispatcher, true, context->host_input64, context->host_transfer_decoded64);
+                    register_cpu_host_pipeline(registered, context,
+                        named("cpu/end-to-end/decompress/f64/signed/avx2-bmi2/fused/host-resident/warm/reusable/").c_str(),
+                        cpu_dispatcher, false, context->host_input64, context->host_transfer_decoded64);
+                } else {
+                    std::fprintf(stderr, "PERNIX matched f64 CPU benchmark preflight failed at block size %u\n",
+                                 context->block_bytes);
+                }
+            }
+            register_host_pipeline(registered, context,
+                named("cuda/end-to-end/compress/f32/fused/pageable/warm/reusable/streams:1/").c_str(),
+                *context->host_pipeline_one_stream, context->host_input);
+            register_host_pipeline(registered, context,
+                named("cuda/end-to-end/compress/f32/fused/pageable/warm/reusable/streams:2/").c_str(),
+                *context->host_pipeline_two_streams, context->host_input);
+            register_host_pipeline_decompress(registered, context,
+                named("cuda/end-to-end/decompress/f32/signed/fused/pageable/warm/reusable/streams:1/").c_str(),
+                *context->host_pipeline_one_stream, context->host_transfer_decoded);
+            register_host_pipeline_decompress(registered, context,
+                named("cuda/end-to-end/decompress/f32/signed/fused/pageable/warm/reusable/streams:2/").c_str(),
+                *context->host_pipeline_two_streams, context->host_transfer_decoded);
+            if (prepare_host_pipeline64_benchmarks(context)) {
+                register_host_pipeline(registered, context,
+                    named("cuda/end-to-end/compress/f64/fused/pageable/warm/reusable/streams:1/").c_str(),
+                    *context->host_pipeline64_one_stream, context->host_input64);
+                register_host_pipeline(registered, context,
+                    named("cuda/end-to-end/compress/f64/fused/pageable/warm/reusable/streams:2/").c_str(),
+                    *context->host_pipeline64_two_streams, context->host_input64);
+                register_host_pipeline_decompress(registered, context,
+                    named("cuda/end-to-end/decompress/f64/signed/fused/pageable/warm/reusable/streams:1/").c_str(),
+                    *context->host_pipeline64_one_stream, context->host_transfer_decoded64);
+                register_host_pipeline_decompress(registered, context,
+                    named("cuda/end-to-end/decompress/f64/signed/fused/pageable/warm/reusable/streams:2/").c_str(),
+                    *context->host_pipeline64_two_streams, context->host_transfer_decoded64);
+            }
+            register_pinned_host_pipeline(registered, context,
+                named("cuda/end-to-end/compress/f32/fused/pinned/warm/reusable/streams:1/").c_str(),
+                *context->host_pipeline_one_stream, true);
+            register_pinned_host_pipeline(registered, context,
+                named("cuda/end-to-end/decompress/f32/signed/fused/pinned/warm/reusable/streams:1/").c_str(),
+                *context->host_pipeline_one_stream, false);
+            register_cold_host_pipeline(registered, context,
+                named("cuda/end-to-end/compress/f32/fused/pageable/cold/allocate-per-operation/streams:1/").c_str());
+            if (context->block_bytes == 64 && context->codec_block_count == codec_blocks) {
+                register_transfer_copy(registered, context, named("cuda/transfer/pageable/h2d/completed/").c_str(),
+                                       TransferCopyKind::PageableH2D);
+                register_transfer_copy(registered, context, named("cuda/transfer/pageable/d2h/completed/").c_str(),
+                                       TransferCopyKind::PageableD2H);
+                register_transfer_copy(registered, context, named("cuda/transfer/pinned/h2d/device-only/").c_str(),
+                                       TransferCopyKind::PinnedH2D);
+                register_transfer_copy(registered, context, named("cuda/transfer/pinned/d2h/device-only/").c_str(),
+                                       TransferCopyKind::PinnedD2H);
+                register_transfer_copy(registered, context, named("cuda/transfer/device-to-device/device-only/").c_str(),
+                                       TransferCopyKind::DeviceToDevice);
+                register_transfer_copy(registered, context, named("cuda/staging/host-to-pinned/cpu-copy/").c_str(),
+                                       TransferCopyKind::HostToPinned);
+                register_transfer_copy(registered, context, named("cuda/staging/pinned-to-host/cpu-copy/").c_str(),
+                                       TransferCopyKind::PinnedToHost);
+                register_allocation(registered, context, named("cuda/allocation/device/cold/").c_str(), false);
+                register_allocation(registered, context, named("cuda/allocation/pinned-host/cold/").c_str(), true);
+                register_transfer_size_matrix(registered);
+            }
+        } else if (context->bits == 12 && (context->block_bytes == 64 || context->block_bytes == 1024)) {
+            std::fprintf(stderr, "PERNIX CUDA host benchmark preflight unavailable at block size %u, %zu codec blocks\n",
+                         context->block_bytes, context->codec_block_count);
+        }
     };
 
     for (unsigned bits = 1; bits <= 32; ++bits) {

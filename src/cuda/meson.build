@@ -17,11 +17,14 @@ if cuda_arch_ids.length() == 0
 endif
 cuda_compile_args = ['--std=c++20', '--fmad=false', '--ftz=false', '-Wno-deprecated-gpu-targets',
   '-DPERNIX_CUDA_MIN_COMPUTE_CAPABILITY=' + cuda_min_arch.to_string()] + cuda_arch_args
+if get_option('pernix_cuda_line_info')
+  cuda_compile_args += ['-lineinfo']
+endif
 cuda_link_args = ['-Wno-deprecated-gpu-targets'] + cuda_arch_args
 
 pernix_cuda_lib = library(
   'pernix_cuda',
-  files('operations.cu'),
+  files('operations.cu', 'host_pipeline.cpp'),
   include_directories: project_include,
   cuda_args: cuda_compile_args,
   link_args: cuda_link_args,

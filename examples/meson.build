@@ -80,4 +80,11 @@ if cuda_enabled
     dependencies: [pernix_cuda_dep],
     install: false,
   )
+  cuda_execution_example = executable(
+    'pernix_example_cuda_execution',
+    files('cpp/cuda_execution.cpp'),
+    dependencies: [pernix_dep, pernix_cuda_dep],
+    install: false,
+  )
+  test('pernix-example-cuda-execution', cuda_execution_example, suite: ['cuda', 'examples'], timeout: 900)
 endif

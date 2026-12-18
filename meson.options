@@ -7,6 +7,7 @@ option('test_block_size', type: 'combo', choices: ['64', '128', '256', '512', '1
 option('fortran', type: 'feature', value: 'disabled', description: 'Build the optional Fortran bindings')
 option('cuda', type: 'feature', value: 'auto', description: 'Build the optional CUDA device-stage library')
 option('pernix_cuda_architectures', type: 'array', value: ['61'], description: 'CUDA compute capabilities to compile (for example 61,89)')
+option('pernix_cuda_line_info', type: 'boolean', value: false, description: 'Include device line tables in CUDA kernels for diagnostics and Compute Sanitizer')
 
 option('x86_64', type: 'feature', value: 'auto', description: 'Enable x86-64 architecture-specific backends')
 option('x86_avx2', type: 'feature', value: 'auto', description: 'Enable the AVX2 backend when supported by the target compiler')

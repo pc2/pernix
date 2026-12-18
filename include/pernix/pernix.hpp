@@ -6,6 +6,7 @@
 #include <pernix/decompressor.hpp>
 #include <pernix/detail/api.hpp>
 #include <pernix/detail/validation.hpp>
+#include <pernix/execution_domain.hpp>
 #include <pernix/operations.hpp>
 #include <pernix/pipeline.hpp>
 

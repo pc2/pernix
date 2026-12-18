@@ -21,6 +21,11 @@ enum class StatusCode : unsigned char {
     DeviceUnavailable,
     UnsupportedArchitecture,
     RuntimeFailure,
+    AllocationFailure,
+    PinnedAllocationFailure,
+    OperationPending,
+    UnsupportedMemoryDomain,
+    MemoryBudgetExceeded,
 };
 
 struct Status {

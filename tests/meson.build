@@ -42,6 +42,7 @@ compiled_test_sources = files(
   'avx512vbmi_packing_tests.cpp',
   'x86_fusion_tests.cpp',
   'runtime_pipeline_tests.cpp',
+  'execution_domain_tests.cpp',
 )
 if host_arch in ['aarch64', 'arm64']
   compiled_test_sources += files('arm64_fusion_tests.cpp')
@@ -62,7 +63,7 @@ test('pernix-compiled-tests', compiled_tests, protocol: 'gtest', suite: ['unit',
 if cuda_enabled
   cuda_tests = executable(
     'pernix-cuda-tests',
-    files('cuda_tests.cpp'),
+    files('cuda_tests.cpp', 'cuda_execution_tests.cpp'),
     include_directories: test_include,
     dependencies: [pernix_dep, pernix_cuda_dep, gtest_dep, validation_dep],
     install: false,

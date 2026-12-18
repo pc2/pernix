@@ -708,6 +708,11 @@ const char* Status::message() const noexcept {
         case StatusCode::DeviceUnavailable: return "CUDA device or runtime is unavailable";
         case StatusCode::UnsupportedArchitecture: return "CUDA device architecture is below the compiled minimum";
         case StatusCode::RuntimeFailure: return cudaGetErrorString(cuda_error);
+        case StatusCode::AllocationFailure: return "CUDA device allocation failed";
+        case StatusCode::PinnedAllocationFailure: return "CUDA pinned host allocation failed";
+        case StatusCode::OperationPending: return "CUDA operation has not completed";
+        case StatusCode::UnsupportedMemoryDomain: return "unsupported CUDA memory domain";
+        case StatusCode::MemoryBudgetExceeded: return "CUDA execution memory budget is too small";
     }
     return "unknown CUDA status";
 }

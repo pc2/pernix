@@ -18,17 +18,10 @@
 #include <validation/capabilities.hpp>
 #include <validation/registry.hpp>
 
-#include "../operations/compress.hpp"
-#include "../operations/dequantize.hpp"
-#include "../operations/decompress.hpp"
-#include "../operations/pack.hpp"
-#include "../operations/staged_pipeline.hpp"
-#include "../operations/register_fused_pipeline.hpp"
-#include "../operations/quantize.hpp"
-#include "../operations/unpack.hpp"
 #include "benchmark_case.hpp"
 #include "config.hpp"
 #include "metadata.hpp"
+#include "runners.hpp"
 
 namespace pernix::benchmarks {
 struct RegistryReport {
@@ -95,257 +88,122 @@ inline bool operation_has_adapter(const validation::BackendDescriptor& descripto
             descriptor.backend == pernix::Backend::Fallback);
 }
 
-template <typename FloatT>
-bool selector_available(const BenchmarkCase& benchmark_case) {
+inline bool stage_case_available(
+    const BenchmarkCase& benchmark_case,
+    const pernix::internal::dispatch_registry::StageBackendDescriptor* descriptor,
+    const pernix::internal::dispatch_registry::StageOperation operation,
+    const std::uint8_t representations) {
+    using namespace pernix::internal::dispatch_registry;
+    if (descriptor == nullptr ||
+        !supports_stage_operation(*descriptor, operation, benchmark_case.bit_width, benchmark_case.block_bytes,
+                                  representations, !benchmark_case.size.single_block,
+                                  benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp)) {
+        return false;
+    }
+    return stage_runtime_supported(*descriptor, pernix::internal::get_cached_cpu_features());
+}
+
+inline bool selector_available(const BenchmarkCase& benchmark_case) {
+    using namespace pernix::internal::dispatch_registry;
+    const auto float_representation = benchmark_case.value_type == validation::ValueType::Float64
+                                          ? StageFloat64 : StageFloat32;
+    const auto decoded_representation = benchmark_case.sign_mode == validation::SignMode::Unsigned
+                                            ? StageRawU32 : StageSignedI32;
+
     if (benchmark_case.fusion_backend != nullptr) {
-        using namespace pernix::internal::dispatch_registry;
         const auto& descriptor = *benchmark_case.fusion_backend;
-        if (!descriptor.capabilities.compiled || !fusion_backend_available(descriptor.backend) || !descriptor.capabilities.batch ||
-            benchmark_case.bit_width < descriptor.capabilities.min_bit_width ||
+        if (!descriptor.capabilities.compiled || !fusion_backend_available(descriptor.backend) ||
+            !descriptor.capabilities.batch || benchmark_case.bit_width < descriptor.capabilities.min_bit_width ||
             benchmark_case.bit_width > descriptor.capabilities.max_bit_width ||
-            (descriptor.capabilities.block_size_mask & block_size_bit(benchmark_case.block_bytes)) == 0) return false;
+            (descriptor.capabilities.block_size_mask & block_size_bit(benchmark_case.block_bytes)) == 0 ||
+            (benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp &&
+             !descriptor.capabilities.thread_safe)) {
+            return false;
+        }
         if (benchmark_case.operation == validation::Operation::Compress) {
-            if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) return false;
-            if ((descriptor.operations_and_types & CapabilityCompression) == 0) return false;
-            if constexpr (std::is_same_v<FloatT, float>) return descriptor.compress_f32 != nullptr;
-            else return descriptor.compress_f64 != nullptr;
+            return (descriptor.operations_and_types & CapabilityCompression) != 0 &&
+                   (descriptor.operations_and_types &
+                    (benchmark_case.value_type == validation::ValueType::Float64 ? CapabilityF64 : CapabilityF32)) != 0 &&
+                   (benchmark_case.value_type == validation::ValueType::Float64 ? descriptor.compress_f64 != nullptr
+                                                                                 : descriptor.compress_f32 != nullptr);
         }
         if (benchmark_case.operation == validation::Operation::Decompress) {
-            if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) return false;
-            if ((descriptor.operations_and_types & CapabilityDecompression) == 0) return false;
-            if (benchmark_case.sign_mode == validation::SignMode::Signed &&
-                (descriptor.operations_and_types & CapabilitySignedValues) == 0) return false;
-            if (benchmark_case.sign_mode == validation::SignMode::Unsigned &&
-                (descriptor.operations_and_types & CapabilityUnsignedValues) == 0) return false;
-            if constexpr (std::is_same_v<FloatT, float>) return descriptor.decompress_f32 != nullptr;
-            else return descriptor.decompress_f64 != nullptr;
+            const auto sign_capability = benchmark_case.sign_mode == validation::SignMode::Unsigned
+                                             ? CapabilityUnsignedValues : CapabilitySignedValues;
+            return (descriptor.operations_and_types & CapabilityDecompression) != 0 &&
+                   (descriptor.operations_and_types & sign_capability) != 0 &&
+                   (descriptor.operations_and_types &
+                    (benchmark_case.value_type == validation::ValueType::Float64 ? CapabilityF64 : CapabilityF32)) != 0 &&
+                   (benchmark_case.value_type == validation::ValueType::Float64 ? descriptor.decompress_f64 != nullptr
+                                                                                 : descriptor.decompress_f32 != nullptr);
         }
         return false;
     }
+
     if (benchmark_case.stage_backend != nullptr) {
-        using StageBackend = pernix::internal::dispatch_registry::StageBackend;
-        if (benchmark_case.stage_backend->backend == StageBackend::Arm64Sve) {
-            if (benchmark_case.operation == validation::Operation::Quantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_quantize<FloatT, pernix::backend::SVE>(benchmark_case.bit_width) != nullptr;
+        const auto* primary = benchmark_case.stage_backend;
+        const auto* secondary = benchmark_case.stage_backend_secondary;
+        switch (benchmark_case.operation) {
+            case validation::Operation::Quantize:
+                return stage_case_available(benchmark_case, primary, StageQuantization,
+                                            static_cast<u8>(float_representation | StageSignedI32));
+            case validation::Operation::Dequantize:
+                return stage_case_available(benchmark_case, primary, StageDequantization,
+                                            static_cast<u8>(float_representation | decoded_representation));
+            case validation::Operation::Pack: {
+                const auto input_representation = benchmark_case.value_type == validation::ValueType::Signed32
+                                                      ? StageSignedI32 : StageRawU32;
+                return stage_case_available(benchmark_case, primary, StagePacking,
+                                            static_cast<u8>(input_representation | StagePackedBytes));
             }
-            if (benchmark_case.operation == validation::Operation::Dequantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_dequantize<FloatT, pernix::backend::SVE>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
-                    return stage_support::select_pack<pernix::backend::SVE, FloatT>(benchmark_case.bit_width,
-                                                                                    benchmark_case.block_bytes) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Unpack)
-                return stage_support::select_unpack<pernix::backend::SVE>(benchmark_case.bit_width,
-                                                                          benchmark_case.block_bytes) != nullptr;
-            if (benchmark_case.operation == validation::Operation::Compress ||
-                benchmark_case.operation == validation::Operation::Decompress) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-            }
-            return false;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::Arm64Sve2) {
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
-                    return stage_support::select_pack<pernix::backend::SVE2, FloatT>(benchmark_case.bit_width,
-                                                                                     benchmark_case.block_bytes) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Unpack)
-                return stage_support::select_unpack<pernix::backend::SVE2>(benchmark_case.bit_width,
-                                                                           benchmark_case.block_bytes) != nullptr;
-            return false;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::Arm64Neon) {
-            if (benchmark_case.operation == validation::Operation::Quantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_quantize<FloatT, pernix::backend::NEON>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Dequantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_dequantize<FloatT, pernix::backend::NEON>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
-                    return stage_support::select_pack<pernix::backend::NEON, FloatT>(benchmark_case.bit_width,
-                                                                                     benchmark_case.block_bytes) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Unpack)
-                return stage_support::select_unpack<pernix::backend::NEON>(benchmark_case.bit_width,
-                                                                           benchmark_case.block_bytes) != nullptr;
-            if (benchmark_case.operation == validation::Operation::Compress ||
-                benchmark_case.operation == validation::Operation::Decompress) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-            }
-            return false;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::Scalar &&
-            benchmark_case.stage_backend_secondary != nullptr &&
-            benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Neon &&
-            (benchmark_case.operation == validation::Operation::Compress ||
-             benchmark_case.operation == validation::Operation::Decompress)) {
-            if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::Scalar &&
-            benchmark_case.stage_backend_secondary != nullptr &&
-            benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Sve &&
-            (benchmark_case.operation == validation::Operation::Compress ||
-             benchmark_case.operation == validation::Operation::Decompress)) {
-            if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-        }
-        if (benchmark_case.stage_backend_secondary != nullptr &&
-            benchmark_case.stage_backend_secondary->backend == StageBackend::Arm64Sve2 &&
-            (benchmark_case.stage_backend->backend == StageBackend::Scalar ||
-             benchmark_case.stage_backend->backend == StageBackend::Arm64Neon ||
-             benchmark_case.stage_backend->backend == StageBackend::Arm64Sve) &&
-            (benchmark_case.operation == validation::Operation::Compress ||
-             benchmark_case.operation == validation::Operation::Decompress)) {
-            if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::X86Bmi2) {
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
-                    return stage_support::select_pack<pernix::backend::BMI2, FloatT>(benchmark_case.bit_width,
-                                                                                    benchmark_case.block_bytes) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Unpack)
-                return stage_support::select_unpack<pernix::backend::BMI2>(benchmark_case.bit_width,
-                                                                           benchmark_case.block_bytes) != nullptr;
-            if (benchmark_case.operation == validation::Operation::Compress ||
-                benchmark_case.operation == validation::Operation::Decompress) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return pipeline_support::select_staged_pipeline<FloatT, pernix::backend::BMI2,
-                                                                    pernix::backend::BMI2>(benchmark_case.bit_width,
-                                                                                           benchmark_case.block_bytes) != nullptr;
-            }
-            return false;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::X86Avx2) {
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
-                    return stage_support::select_pack<pernix::backend::AVX2, FloatT>(benchmark_case.bit_width,
-                                                                                     benchmark_case.block_bytes) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Unpack)
-                return stage_support::select_unpack<pernix::backend::AVX2>(benchmark_case.bit_width, benchmark_case.block_bytes) != nullptr;
-            if (benchmark_case.operation == validation::Operation::Quantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_quantize<FloatT, pernix::backend::AVX2>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Dequantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_dequantize<FloatT, pernix::backend::AVX2>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Compress ||
-                benchmark_case.operation == validation::Operation::Decompress) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-            }
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::X86Avx512F) {
-            if (benchmark_case.operation == validation::Operation::Quantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_quantize<FloatT, pernix::backend::AVX512F>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Dequantize) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return stage_support::select_dequantize<FloatT, pernix::backend::AVX512F>(benchmark_case.bit_width) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Compress ||
-                benchmark_case.operation == validation::Operation::Decompress) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-            }
-            return false;
-        }
-        if (benchmark_case.stage_backend->backend == StageBackend::X86Avx512VBMI) {
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                              std::is_same_v<FloatT, pernix::detail::RawPackedValue>)
-                    return stage_support::select_pack<pernix::backend::AVX512VBMI, FloatT>(benchmark_case.bit_width,
-                                                                                           benchmark_case.block_bytes) != nullptr;
-            }
-            if (benchmark_case.operation == validation::Operation::Unpack)
-                return stage_support::select_unpack<pernix::backend::AVX512VBMI>(benchmark_case.bit_width,
-                                                                                 benchmark_case.block_bytes) != nullptr;
-            if (benchmark_case.operation == validation::Operation::Compress ||
-                benchmark_case.operation == validation::Operation::Decompress) {
-                if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>)
-                    return select_staged_functions<FloatT>(benchmark_case) != nullptr;
-            }
-            return false;
+            case validation::Operation::Unpack:
+                return stage_case_available(benchmark_case, primary, StageUnpacking,
+                                            static_cast<u8>(StageRawU32 | StagePackedBytes));
+            case validation::Operation::Compress:
+                return secondary != nullptr &&
+                       stage_case_available(benchmark_case, primary, StageQuantization,
+                                            static_cast<u8>(float_representation | StageSignedI32)) &&
+                       stage_case_available(benchmark_case, secondary, StagePacking,
+                                            static_cast<u8>(StageSignedI32 | StagePackedBytes));
+            case validation::Operation::Decompress:
+                return secondary != nullptr &&
+                       stage_case_available(benchmark_case, primary, StageDequantization,
+                                            static_cast<u8>(float_representation | decoded_representation)) &&
+                       stage_case_available(benchmark_case, secondary, StageUnpacking,
+                                            static_cast<u8>(StageRawU32 | StagePackedBytes));
         }
         return false;
     }
+
+    if (benchmark_case.backend == nullptr) return false;
     const auto& descriptor = *benchmark_case.backend;
-    if (benchmark_case.operation == validation::Operation::Compress) {
-        if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) {
+    const auto reason = validation::configuration_reason(
+        descriptor, benchmark_case.operation, benchmark_case.bit_width, benchmark_case.block_bytes,
+        benchmark_case.value_type, benchmark_case.sign_mode, !benchmark_case.size.single_block,
+        benchmark_case.execution_policy == validation::ExecutionPolicy::OpenMp);
+    if (reason != validation::AvailabilityReason::Available) return false;
+
+    const bool sign_values = benchmark_case.sign_mode == validation::SignMode::Signed;
+    switch (benchmark_case.operation) {
+        case validation::Operation::Compress:
+            if (benchmark_case.value_type == validation::ValueType::Float64)
+                return descriptor.compress_block_f64(benchmark_case.bit_width, benchmark_case.block_bytes) &&
+                       (benchmark_case.size.single_block || descriptor.compress_blocks_f64(benchmark_case.bit_width,
+                                                                                            benchmark_case.block_bytes));
+            return descriptor.compress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes) &&
+                   (benchmark_case.size.single_block || descriptor.compress_blocks_f32(benchmark_case.bit_width,
+                                                                                        benchmark_case.block_bytes));
+        case validation::Operation::Decompress:
+            if (benchmark_case.value_type == validation::ValueType::Float64)
+                return descriptor.decompress_block_f64(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values) &&
+                       (benchmark_case.size.single_block || descriptor.decompress_blocks_f64(benchmark_case.bit_width,
+                                                                                              benchmark_case.block_bytes, sign_values));
+            return descriptor.decompress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values) &&
+                   (benchmark_case.size.single_block || descriptor.decompress_blocks_f32(benchmark_case.bit_width,
+                                                                                          benchmark_case.block_bytes, sign_values));
+        default:
             return false;
-        } else {
-        if constexpr (std::is_same_v<FloatT, float>) {
-            if (!descriptor.compress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes))
-                return false;
-            return benchmark_case.size.single_block ||
-                   static_cast<bool>(descriptor.compress_blocks_f32(benchmark_case.bit_width, benchmark_case.block_bytes));
-        } else {
-            if (!descriptor.compress_block_f64(benchmark_case.bit_width, benchmark_case.block_bytes))
-                return false;
-            return benchmark_case.size.single_block ||
-                   static_cast<bool>(descriptor.compress_blocks_f64(benchmark_case.bit_width, benchmark_case.block_bytes));
-        }
-        }
     }
-    if (benchmark_case.operation == validation::Operation::Decompress) {
-        if constexpr (!std::is_same_v<FloatT, float> && !std::is_same_v<FloatT, double>) {
-            return false;
-        } else {
-            const bool sign_values = benchmark_case.sign_mode == validation::SignMode::Signed;
-            if constexpr (std::is_same_v<FloatT, float>) {
-                if (!descriptor.decompress_block_f32(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values))
-                    return false;
-                return benchmark_case.size.single_block || static_cast<bool>(descriptor.decompress_blocks_f32(
-                                                              benchmark_case.bit_width, benchmark_case.block_bytes, sign_values));
-            } else {
-                if (!descriptor.decompress_block_f64(benchmark_case.bit_width, benchmark_case.block_bytes, sign_values))
-                    return false;
-                return benchmark_case.size.single_block || static_cast<bool>(descriptor.decompress_blocks_f64(
-                                                              benchmark_case.bit_width, benchmark_case.block_bytes, sign_values));
-            }
-        }
-    }
-    if (benchmark_case.operation == validation::Operation::Quantize) {
-        if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>) {
-            return stage_support::select_quantize<FloatT>(benchmark_case.bit_width) != nullptr;
-        }
-    }
-    if (benchmark_case.operation == validation::Operation::Dequantize) {
-        if constexpr (std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>) {
-            return stage_support::select_dequantize<FloatT>(benchmark_case.bit_width) != nullptr;
-        }
-    }
-    if (benchmark_case.operation == validation::Operation::Pack) {
-        if constexpr (std::is_same_v<FloatT, pernix::detail::SignedQuantizedValue> ||
-                      std::is_same_v<FloatT, pernix::detail::RawPackedValue>) {
-            return stage_support::select_pack<pernix::backend::Scalar, FloatT>(benchmark_case.bit_width,
-                                                                               benchmark_case.block_bytes) != nullptr;
-        }
-    }
-    if (benchmark_case.operation == validation::Operation::Unpack) {
-        return stage_support::select_unpack<pernix::backend::Scalar>(benchmark_case.bit_width, benchmark_case.block_bytes) != nullptr;
-    }
-    return false;
 }
 
 template <typename ValueT>
@@ -357,56 +215,14 @@ void register_case(RegistryReport& report, const BenchmarkCase& benchmark_case) 
         ++report.filtered[{std::string(benchmark_case.backend->name), "decompress", "legacy public dispatcher unavailable"}];
         return;
     }
-    if (!case_workload<ValueT>(benchmark_case) || !selector_available<ValueT>(benchmark_case)) {
+    if (!case_workload<ValueT>(benchmark_case) || !selector_available(benchmark_case)) {
         add_filtered(report, *benchmark_case.backend, benchmark_case.operation,
                      validation::AvailabilityReason::OperationConfigurationUnsupported);
         return;
     }
     const auto name  = benchmark_name(benchmark_case);
     auto* registered = benchmark::RegisterBenchmark(name.c_str(), [benchmark_case](benchmark::State& state) {
-        if constexpr (std::is_same_v<ValueT, float> || std::is_same_v<ValueT, double>) {
-            switch (benchmark_case.operation) {
-                case validation::Operation::Compress:
-                    if (benchmark_case.pipeline_strategy == PipelineStrategy::RegisterFused) {
-                        run_register_fused_compress<ValueT>(state, benchmark_case);
-                    } else if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
-                        run_staged_compress<ValueT>(state, benchmark_case);
-                    } else {
-                        run_compress<ValueT>(state, benchmark_case);
-                    }
-                    break;
-                case validation::Operation::Decompress:
-                    if (benchmark_case.pipeline_strategy == PipelineStrategy::RegisterFused) {
-                        run_register_fused_decompress<ValueT>(state, benchmark_case);
-                    } else if (benchmark_case.pipeline_strategy == PipelineStrategy::Staged) {
-                        run_staged_decompress<ValueT>(state, benchmark_case);
-                    } else {
-                        run_decompress<ValueT>(state, benchmark_case);
-                    }
-                    break;
-                case validation::Operation::Quantize:
-                    run_quantize<ValueT>(state, benchmark_case);
-                    break;
-                case validation::Operation::Dequantize:
-                    if (benchmark_case.sign_mode == validation::SignMode::Signed) {
-                        run_dequantize<ValueT, pernix::detail::SignedQuantizedValue>(state, benchmark_case);
-                    } else {
-                        run_dequantize<ValueT, pernix::detail::RawPackedValue>(state, benchmark_case);
-                    }
-                    break;
-                default:
-                    state.SkipWithError("floating-point benchmark selected for an integer operation");
-                    break;
-            }
-        } else {
-            if (benchmark_case.operation == validation::Operation::Pack) {
-                run_pack<ValueT>(state, benchmark_case);
-            } else if (benchmark_case.operation == validation::Operation::Unpack) {
-                run_unpack(state, benchmark_case);
-            } else {
-                state.SkipWithError("integer benchmark selected for a floating-point operation");
-            }
-        }
+        run_benchmark_case(state, benchmark_case);
     });
     registered->UseRealTime()->Unit(benchmark::kNanosecond);
     ++report.registered;

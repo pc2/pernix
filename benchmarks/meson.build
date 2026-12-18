@@ -50,22 +50,38 @@ benchmark_cpp_args = []
 if get_option('profiling')
   benchmark_cpp_args += cpp_compiler.get_supported_arguments(['-fno-omit-frame-pointer'])
 endif
-# The generated typed registry is a large translation unit; ask GCC's collector to
-# trade some compile time for a bounded working set.
+# Ask GCC's collector to trade some compile time for a bounded working set while
+# compiling the typed registration registry and operation-specific runners.
 if cpp_compiler.get_id() == 'gcc'
   benchmark_cpp_args += cpp_compiler.get_supported_arguments([
     '--param=ggc-min-expand=20', '--param=ggc-min-heapsize=32768',
   ])
 endif
-# Keep the large typed benchmark registry practical to cross-compile and to build
-# alongside CUDA. Timed stage kernels remain in their independently optimized libraries.
+# Keep benchmark registration practical to cross-compile and to build alongside
+# CUDA. Timed stage kernels remain in their independently optimized libraries.
 if meson.is_cross_build() or cuda_enabled
   benchmark_cpp_args += cpp_compiler.get_supported_arguments(['-O0'])
 endif
 
 benchmark_exe = executable(
   'pernix-bench',
-  files('main.cpp', 'runtime_dispatch.cpp') + (cuda_enabled ? files('cuda_bench.cpp') : []),
+  files(
+    'main.cpp',
+    'runtime_dispatch.cpp',
+    'runner_dispatch.cpp',
+    'compress_runner.cpp',
+    'decompress_runner.cpp',
+    'compress_direct_runner.cpp',
+    'compress_staged_runner.cpp',
+    'compress_fused_runner.cpp',
+    'decompress_direct_runner.cpp',
+    'decompress_staged_runner.cpp',
+    'decompress_fused_runner.cpp',
+    'numerical_stage_runner.cpp',
+    'pack_signed_runner.cpp',
+    'pack_raw_runner.cpp',
+    'unpack_runner.cpp',
+  ) + (cuda_enabled ? files('cuda_bench.cpp') : []),
   benchmark_build_config_header,
   include_directories: include_directories('.', meson.current_build_dir()),
   dependencies: [pernix_dep, validation_dep, benchmark_dep] + (cuda_enabled ? [pernix_cuda_dep] : []),

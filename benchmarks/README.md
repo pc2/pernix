@@ -54,10 +54,13 @@ test and benchmark Meson subprojects, keeping target libraries isolated from hos
 Legacy fused compression/decompression keeps the existing benchmark names. Generic staged cases add `/pipeline:staged`,
 and the new register-composed pipelines add `/pipeline:register-fused`, for example
 `cpu/x86-avx2+x86-avx2/compress/kernel/f32/pipeline:register-fused/bits:12/block:64/size:single/sequential/real_time`.
-Staged `api` cases call the validated typed pipeline; legacy fused `api` cases go through `pernix::Dispatcher`; register
-fused `api` cases use the checked fusion dispatch shared by `pernix::Pipeline`. Kernel cases call the selected raw
-implementation after oracle preflight. Use identical data, block size, sign mode, and workload size when comparing
-strategies. The `single` workload reports per-block latency; a multi-block workload includes contiguous batch processing.
+Staged `api` cases use `RuntimePipelineDispatcher` with the exact selected numerical and integer stage pair; legacy fused
+`api` cases go through `pernix::Dispatcher`; register-fused `api` cases use the checked fusion dispatch shared by
+`pernix::Pipeline`. Staged kernel cases resolve the same production stage callbacks once, then time per-block callback
+composition with bounded stack scratch, without timing public request validation or runtime resolution. Direct and
+fused kernel cases call the selected implementation after oracle preflight. Use identical data, block size, sign mode,
+and workload size when comparing strategies. The `single` workload reports per-block latency; a multi-block workload
+includes contiguous batch processing.
 
 The register-fused backend descriptors represent six stage pairs: AVX2 quantization/packing and
 unpacking/dequantization, AVX2 quantization with BMI2 packing and BMI2 unpacking with AVX2 dequantization, AVX-512F
@@ -67,8 +70,9 @@ identify the implementation actually timed. The AVX-512F/VBMI candidate requires
 pipeline; its availability is reported separately from the legacy AVX-512 codec, which retains its historical DQ/VL
 requirements. Runtime-unavailable fusion is omitted from timing on hosts without the required CPU and OS state.
 The register-fused pair descriptors cover all 32 widths and all five block sizes; legacy fused codec width/layout limits
-remain separate. `/pipeline:staged` and `/pipeline:register-fused` benchmark variants use the validated typed pipeline
-entry point and the production execution-policy executor.
+remain separate. `/pipeline:staged` API variants use the production runtime pipeline dispatcher and execution-policy
+executor. Their kernel variants compose the production stage callbacks directly. `/pipeline:register-fused` variants
+use the checked fused pipeline entry point and production execution-policy executor.
 
 Independent stage names use `cpu/x86-bmi2/...`, `cpu/x86-avx2/...`, `cpu/x86-avx512f/...`,
 `cpu/x86-avx512vbmi/...`, `cpu/arm64-neon/...`, `cpu/arm64-sve/...`, and `cpu/arm64-sve2/...`. AVX2,
@@ -341,6 +345,17 @@ Compression uses `inverse_scale = signed_maximum(bits)` for deterministic normal
 reciprocal as the forward scale. Signed and unsigned decompression are measured independently. Each benchmark case
 checks a representative block against the independent bit-level validation oracle before timing and reports an error
 instead of recording a successful case if a kernel status or correctness check fails.
+
+## Benchmark compile scalability
+
+The registration registry no longer includes every templated operation runner. It stores a compact `BenchmarkCase` and
+dispatches to operation-specific runner translation units. Compression, decompression, their staged and fused forms,
+numerical stages, signed and raw packing, and unpacking are compiled separately. This preserves the registered workload
+and backend matrix while limiting the optimization and template-instantiation working set of each compiler process.
+Staged kernel composition uses the runtime-resolved production stage callbacks to avoid recreating the full Cartesian
+product of backend templates in the benchmark executable. The API and kernel timing boundaries above are intentionally
+distinct; measurements from older source revisions that used typed staged benchmark adapters should be compared only
+after matching the implementation and timing boundary, not by benchmark name alone.
 
 Default output uses Google Benchmark's console reporter. JSON context records PERNIX version, source commit and dirty
 state at Meson configuration time, compiler/build options, Google Benchmark version, compiled backends, target and

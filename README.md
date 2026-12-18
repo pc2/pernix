@@ -1375,3 +1375,121 @@ compression, and 5.55 µs staged versus 3.52 µs fused for signed f32 decompress
 measured 482 µs versus 286 µs. The same large-batch f64 comparisons were 613 µs versus 487 µs for compression and
 597 µs versus 314 µs for signed decompression. These are P4000 measurements, not performance claims for other GPUs.
 Raw JSON and text output are kept in `$HOME/.cache/pernix/cuda-fusion/`.
+
+## CUDA Host Execution and Runtime Domain Selection
+
+`<pernix/cuda/resources.hpp>` provides distinct non-owning `HostSpan<T>`, `PinnedHostSpan<T>`, and the existing
+`DeviceSpan<T>` views. `DeviceBuffer<T>` and `PinnedHostBuffer<T>` are move-only owners with explicit `reserve()` and
+`reset()` operations. Device buffers remember their device ordinal; device spans do not, so a span passed to an
+execution must refer to an allocation on that execution's device. No view allocates, transfers, or frees memory.
+Asynchronous calls require their host and device buffers, stream, and context to remain valid through completion.
+Destroying an owning context drains its owned streams before releasing its buffers; standalone device-buffer owners
+must not be reset while caller-submitted work still uses them.
+
+`HostPipelineContext<FloatT>` in `<pernix/cuda/host_pipeline.hpp>` reuses bounded device and pinned staging buffers,
+streams, and completion events. Configure its codec width, block size, staged or fused strategy, device memory budget,
+pinned memory budget, target chunk size, and one or two stream slots before calling `create()`. Chunks contain only
+complete PERNIX codec blocks. The context reports its planned maximum blocks per chunk and per-slot/total allocations
+through `info()`. Fused execution has no integer workspace; staged execution reserves four bytes per value in each
+device slot. Two slots have independent buffers and completion events. The context is single-caller; use separate
+contexts and buffers for concurrent callers.
+
+Pageable `HostSpan` `compress()` and `decompress()` operations are blocking host-to-host conveniences. They copy each
+chunk into bounded internal pinned staging, queue H2D, the selected device pipeline, and D2H, then copy completed
+results to caller memory. With two slots, eligible chunks use separate nonblocking streams and may overlap. The result
+is host-visible when the call returns. These calls include the staging copies and completion cost.
+
+Mixed-memory calls are explicit as well. `enqueue_compress_pageable_to_device()` and
+`enqueue_decompress_pageable_to_device()` copy pageable source chunks before returning and leave device output pending
+until `wait()`. `compress_device_to_host()` and `decompress_device_to_host()` synchronously produce pageable host
+output. Pinned-host/device overloads enqueue directly from caller-owned pinned spans. Device inputs must already be
+ready on the context stream, or the caller must establish a cross-stream event dependency.
+
+Pinned-host overloads of `enqueue_compress()` and `enqueue_decompress()` return after queuing work and record an
+internal completion event. Use `query()` or `wait()` before reading outputs, changing inputs, reusing buffers, or
+destroying their owners. Mixed pinned-host/device overloads support pinned host input to device output and device
+input to pinned host output for both codec directions. They use the context's stream and device scratch and require all
+passed spans to remain valid until `wait()`. Direct device-to-device calls remain available through
+`RuntimePipeline<FloatT>` and the existing independent CUDA stages. Explicit copy helpers in `resources.hpp` distinguish
+asynchronous pinned H2D/D2H and device-to-device copies from synchronous pageable H2D/D2H copies. They validate
+element counts and reject overlapping distinct D2D ranges; they do not infer allocation bounds or verify that an
+arbitrary pointer is pinned.
+
+`<pernix/cuda/runtime.hpp>` adds host-resident `runtime::compress_host()` and `runtime::decompress_host()` requests.
+An explicit CPU request uses the existing CPU runtime dispatcher and never initializes CUDA. An explicit CUDA request
+requires a compatible, already-created `HostPipelineContext` and reports failure instead of silently running CPU code.
+The default `DomainPreference::CpuOnly` keeps host calls on CPU. `DomainPreference::Automatic` also keeps host input
+on CPU unless the caller explicitly sets both `permit_cuda_offload` and `permit_transfers`; if that opted-in request
+cannot use the supplied CUDA context and the CPU request is compatible, the report records the CUDA fallback reason.
+Automatic selection does not use a performance threshold or run startup benchmarks. Custom CPU stage/pipeline choices
+are not silently substituted with canonical CUDA behavior. The additive runtime entry points accept host spans; callers
+with device-resident data continue to use the direct CUDA APIs.
+
+`HostOperationReport::transfer_strategy` distinguishes CPU execution, internal pinned staging, and direct caller-pinned
+transfers. The runtime can select the direct pinned path when both host memory domains are declared `PinnedHost`; that
+declaration is a caller assertion, and the spans must refer to `PinnedHostBuffer` storage or memory registered with
+CUDA. A mixed pinned/pageable host request uses the safe blocking staging path. Runtime dispatch never pins or registers
+arbitrary caller memory.
+
+For domain diagnostics without host orchestration, `runtime::enqueue_compress_device()` and
+`runtime::enqueue_decompress_device()` accept device spans, caller workspace, a `HostPipelineRequest` whose memory
+domains are both `CudaDevice`, and the existing `cuda::Execution`. They select the CUDA staged or fused
+`RuntimePipeline`, allocate and transfer nothing, and set `completion_pending` after a successful enqueue. The caller
+establishes completion with `cuda::synchronize(execution)` or an event on that stream. Device-resident requests cannot
+fall back to CPU, and custom CPU policies are rejected because no compatible device policy is provided.
+
+The host pipeline's planned allocations are bounded by its configured budgets and split at codec-block boundaries.
+The current host orchestration supports one or two streams (the pure chunk planner accepts up to four slots). There is
+no stream pool, hidden process-global allocator, CUDA graph, or multi-GPU scheduling. Pageable H2H calls are synchronous;
+true asynchronous host calls require caller-owned pinned buffers. CUDA completion errors are reported by `query()` or
+`wait()`, while successful enqueue only confirms validation and submission. A post-launch execution error may leave
+output partially modified. Explicit CPU APIs and the existing automatic CPU dispatcher remain CPU-only.
+
+### P4000 execution-layer measurements
+
+The following matched warm measurements use width 12, float32, fused strategy, 2,048 codec blocks, and five benchmark
+repetitions on the Quadro P4000 (`sm_61`) attached to a Xeon W-2133 host. The 64-byte layout processes 86,016 values
+(344,064 input bytes and 131,072 compressed bytes); the 1,024-byte layout processes 1,396,736 values (5,586,944
+input bytes and 2,097,152 compressed bytes). Values are median completed host-operation times; they include the
+relevant host staging, transfers, kernels, and completion. They are not device-only kernel times. These Goal 06c
+measurements were collected on the working tree based on `6a0df0e`; the JSON records the dirty-tree state.
+
+| Layout and operation | CPU AVX2/BMI2 | CUDA pageable, 1 stream | CUDA pageable, 2 streams | CUDA pinned, 1 stream |
+| --- | ---: | ---: | ---: | ---: |
+| 64 B, compress | 181.9 us | 398.7 us | 177.6 us | 326.9 us |
+| 64 B, signed decompress | 102.4 us | 327.7 us | 167.0 us | 281.9 us |
+| 1,024 B, compress | 2.402 ms | 1.521 ms | 1.258 ms | 0.733 ms |
+| 1,024 B, signed decompress | 1.650 ms | 1.477 ms | 1.330 ms | 0.706 ms |
+
+At 64-byte blocks, the 2-stream pageable path was about 2.24x faster than its one-stream counterpart for compression
+and 1.96x for decompression. CPU compression and two-stream CUDA were near parity for this batch, while CPU
+decompression remained faster. At 1,024-byte blocks, two streams improved pageable makespan by 1.21x for compression
+and 1.11x for decompression. The pinned one-stream path was 2.08x and 2.09x faster than pageable one-stream
+execution on the larger layout, where it avoids per-chunk CPU staging copies and event waits. These are measured
+complete-operation differences; no Nsight timeline or hardware counter claim is made about the fraction of time spent
+in actual concurrent execution. The large-layout CUDA measurements had coefficients of variation below 1%; some
+64-byte cases ranged from about 0.8% to 7%, so small-workload near-parity and pinned-path differences should be
+treated as uncertain. A separate cold allocation-per-operation compression benchmark measured 642.5 us for the
+64-byte layout and 6.236 ms for the 1,024-byte layout, compared with 398.7 us and 1.521 ms for warm reusable
+one-stream pageable execution. These cold measurements include context/resource creation and are not directly
+comparable to warm operation latency as an allocation-only cost.
+
+The results show no universal CPU/GPU crossover. For this host, at width 12 and 2,048 blocks, CPU compression and
+two-stream pageable CUDA were near parity for the 64-byte layout (181.9 us versus 177.6 us); CPU decompression was
+faster (102.4 us versus 167.0 us). At 1,024-byte blocks, two-stream pageable CUDA compression was about 1.91x
+faster than CPU, and decompression was about 1.24x faster. At the same large layout and 8,192 codec blocks, the
+two-stream pageable path measured 3.953 ms/4.347 ms for f32 compression/decompression versus 9.750 ms/6.611 ms on
+the CPU. The f64 two-stream pageable results were 6.625 ms/7.801 ms versus 11.502 ms/7.570 ms on the CPU, so f64
+decompression remained slightly slower end-to-end. The two-stream f32 path also improved on the one-stream pageable
+path (6.264 ms/6.248 ms) and pinned f32 execution measured 2.934 ms/2.796 ms. The P4000, host, width, layout, and
+selected batching
+configuration bound these observations; they do not establish thresholds for other GPUs or workloads. Raw transfer,
+allocation, and end-to-end results for Goal 06c are retained in
+`$HOME/.cache/pernix/cuda-execution-integration/benchmarks/`.
+
+The runnable [CUDA execution example](examples/cpp/cuda_execution.cpp) demonstrates device discovery, reusable
+buffers, explicit CPU and CUDA requests, exact serialized-byte comparison, blocking pageable host execution, and
+asynchronous pinned-host/device execution with explicit completion. Build it with CUDA enabled and run
+`pernix_example_cuda_execution` inside the validated development container. The host runtime's direct examples do not
+claim full ABI compatibility with earlier releases; the Goal 06c report records the exported-symbol comparison and
+its limits.

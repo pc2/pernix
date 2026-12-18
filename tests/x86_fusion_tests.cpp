@@ -387,6 +387,9 @@ TEST(X86FusionTest, PipelineReportsActualStrategyAndPreservesExecutionPolicies) 
     EXPECT_EQ(report.actual, pernix::PipelineStrategy::Staged);
     EXPECT_EQ(report.fallback, pernix::PipelineFallbackReason::None);
 
+    if (!pernix::execution::openmp_available())
+        GTEST_SKIP() << "OpenMP production execution is disabled";
+
     pernix::execution::OpenMP openmp{};
     openmp.threads              = 2;
     openmp.min_bytes_per_thread = 0;

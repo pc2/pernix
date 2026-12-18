@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "experiment_id": "cuda-transfer-smoke",
-  "description": "Bounded transfer-only microbenchmark smoke selection; the native CUDA catalog includes sizes 4 KiB through 256 MiB.",
+  "description": "Bounded transfer-only microbenchmark smoke selection with 4, 32, and 256 KiB buffers.",
   "benchmark_executable": "build-cuda/benchmarks/pernix-bench",
   "benchmark_filter": "cuda/transfer/(pageable|pinned)/(h2d|d2h)/.*bytes:(4096|32768|262144)$",
   "timing_boundary": "transfer_only",
-  "pernix_options": {"suite": "smoke", "bits": [12], "blocks": [64], "sizes": [4096], "cuda-device": 0},
+  "pernix_options": {"suite": "smoke", "bits": [12], "blocks": [64], "sizes": [4096, 32768, 262144], "cuda-device": 0},
   "google_benchmark": {"min_time": "0.001s", "min_warmup_time": 0.001, "repetitions": 1},
   "required_case_patterns": ["cuda/transfer/pageable/h2d", "cuda/transfer/pinned/d2h"]
 }

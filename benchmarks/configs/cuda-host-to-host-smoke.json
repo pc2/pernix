@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "experiment_id": "cuda-host-to-host-smoke",
+  "description": "Bounded pageable host-to-host CUDA pipeline smoke run with warm reusable resources.",
+  "benchmark_executable": "build-cuda/benchmarks/pernix-bench",
+  "benchmark_filter": "cuda/end-to-end/(compress|decompress)/.*f32.*bits:12/block:64/size:.*pageable/warm/reusable/streams:1",
+  "timing_boundary": "gpu_host_to_host",
+  "pernix_options": {
+    "suite": "smoke",
+    "bits": [12],
+    "blocks": [64],
+    "sizes": [4096],
+    "cuda-device": 0,
+    "distribution": "uniform",
+    "seed": "0x5045524e4958"
+  },
+  "google_benchmark": {"min_time": "0.001s", "min_warmup_time": 0.001, "repetitions": 1},
+  "expected_context": {"cuda_device_ordinal": "0"},
+  "required_case_patterns": [
+    "cuda/end-to-end/compress/f32/fused/pageable/warm/reusable/streams:1",
+    "cuda/end-to-end/decompress/f32/signed/fused/pageable/warm/reusable/streams:1"
+  ]
+}

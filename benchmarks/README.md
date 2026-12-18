@@ -504,11 +504,14 @@ saturation-boundary, and exceptional floating-point values. All are seeded; the 
 Google Benchmark context. Exceptional input includes signed zero, NaN, infinities, a subnormal, a half-step neighbor,
 and saturation values. Correctness preflight must pass before any measured sample is accepted.
 
-`cuda-smoke.json` selects visible CUDA device ordinal 0 by default; change `--pernix-cuda-device` for another visible
+`cuda-smoke.json` selects visible CUDA device ordinal 0 by default; `cuda-host-to-host-smoke.json` exercises complete
+pageable host-to-host compression and decompression with reusable resources. Change `--pernix-cuda-device` for another visible
 ordinal or use `CUDA_VISIBLE_DEVICES` to control visibility. Explicit custom dimensions make the CUDA registration use
 the selected widths, block layouts, and nominal sizes. Without custom dimensions, the established CUDA catalog is
-retained for compatibility. `cuda-transfer-smoke.json` selects transfer microbenchmarks. CUDA names distinguish
-device-only event timing, host submission, completed operation, transfer-inclusive and host-to-host cases, pageable
+retained for compatibility. `cuda-transfer-smoke.json` selects 4, 32, and 256 KiB transfer microbenchmarks; explicit
+`sizes` options restrict transfer buffer allocations during registration, while the default transfer catalog remains
+4 KiB through 256 MiB. CUDA names distinguish device-only event timing, host submission, completed operation,
+transfer-inclusive and host-to-host cases, pageable
 versus pinned memory, cold allocation, warm reusable resources, staged/fused strategy, chunk count, and stream count.
 The fixed transfer-size catalog currently covers 4 KiB through 256 MiB. GPU metadata in the normalized envelope is
 supplemented by `nvidia-smi` when available; missing fields are recorded as unavailable.

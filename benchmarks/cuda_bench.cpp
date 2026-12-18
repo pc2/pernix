@@ -678,11 +678,22 @@ void register_sized_transfer(std::size_t& registered, const std::shared_ptr<Tran
     ++registered;
 }
 
-void register_transfer_size_matrix(std::size_t& registered, const int device_ordinal) {
-    constexpr std::array<std::size_t, 8> sizes{
+void register_transfer_size_matrix(std::size_t& registered, const int device_ordinal, const Options& options) {
+    constexpr std::array<std::size_t, 8> default_sizes{
         4U * 1024U, 32U * 1024U, 256U * 1024U, 1U * 1024U * 1024U,
         4U * 1024U * 1024U, 16U * 1024U * 1024U, 64U * 1024U * 1024U,
         256U * 1024U * 1024U};
+    std::vector<std::size_t> sizes;
+    if (options.custom_sizes) {
+        for (const auto& requested : options.sizes) {
+            if (requested.single_block || requested.bytes == 0 ||
+                requested.bytes > std::numeric_limits<std::size_t>::max()) continue;
+            const auto bytes = static_cast<std::size_t>(requested.bytes);
+            if (std::find(sizes.begin(), sizes.end(), bytes) == sizes.end()) sizes.push_back(bytes);
+        }
+    } else {
+        sizes.assign(default_sizes.begin(), default_sizes.end());
+    }
     for (const auto bytes : sizes) {
         auto transfer = std::make_shared<TransferCase>();
         if (!transfer->initialize(bytes, device_ordinal)) {
@@ -1363,7 +1374,7 @@ std::size_t register_cuda_benchmarks(const Options& options) {
             register_context(context);
         }
     }
-    if (transfer_matrix_requested) register_transfer_size_matrix(registered, options.cuda_device_ordinal);
+    if (transfer_matrix_requested) register_transfer_size_matrix(registered, options.cuda_device_ordinal, options);
     if (registered == 0)
         std::fprintf(stderr, "PERNIX CUDA benchmarks unavailable: device discovery or correctness preflight failed\n");
     return registered;

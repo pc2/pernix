@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -42,6 +43,8 @@ struct HostMetadata {
     std::string affinity               = "unavailable";
     std::string cpu_model              = "unavailable";
     std::string operating_system       = "unavailable";
+    std::string kernel_version         = "unavailable";
+    std::string architecture           = "unavailable";
     std::string runtime_cpu_features   = "none";
     std::string sve_vector_lengths_bytes = "unavailable";
     std::string sve2_vector_lengths_bytes = "unavailable";
@@ -97,6 +100,8 @@ inline HostMetadata collect_host_metadata() {
     struct utsname system_info{};
     if (uname(&system_info) == 0) {
         metadata.operating_system = std::string(system_info.sysname) + " " + system_info.release + " " + system_info.machine;
+        metadata.kernel_version = system_info.release;
+        metadata.architecture = system_info.machine;
     }
 
     std::ifstream cpuinfo("/proc/cpuinfo");
@@ -262,6 +267,18 @@ inline std::string slurm_value(const char* key) {
     return value == nullptr || *value == '\0' ? "unavailable" : value;
 }
 
+inline std::string utc_timestamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm broken_down{};
+#if defined(_WIN32)
+    if (gmtime_s(&broken_down, &now) != 0) return "unavailable";
+#else
+    if (gmtime_r(&now, &broken_down) == nullptr) return "unavailable";
+#endif
+    char buffer[32]{};
+    return std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &broken_down) == 0 ? "unavailable" : buffer;
+}
+
 inline void add_context(const std::string_view key, const std::string& value) {
     benchmark::AddCustomContext(std::string(key), value);
 }
@@ -269,6 +286,7 @@ inline void add_context(const std::string_view key, const std::string& value) {
 inline void add_benchmark_metadata(const std::uint64_t seed, const validation::Distribution distribution, const std::string_view suite,
                                    const std::string& registry_summary) {
     const auto host = collect_host_metadata();
+    const char* container_image = std::getenv("PERNIX_CONTAINER_IMAGE");
     add_context("pernix_version", PERNIX_BENCH_PROJECT_VERSION);
     add_context("git_commit", PERNIX_BENCH_GIT_COMMIT);
     add_context("git_dirty", PERNIX_BENCH_GIT_DIRTY);
@@ -279,10 +297,15 @@ inline void add_benchmark_metadata(const std::uint64_t seed, const validation::D
     add_context("compiler_flags", PERNIX_BENCH_COMPILER_FLAGS);
     add_context("lto", PERNIX_BENCH_LTO);
     add_context("google_benchmark_version", PERNIX_BENCH_GOOGLE_BENCHMARK_VERSION);
+    add_context("meson_version", PERNIX_BENCH_MESON_VERSION);
     add_context("compiled_backends", PERNIX_BENCH_COMPILED_BACKENDS);
     add_context("target_architecture", PERNIX_BENCH_TARGET_ARCH);
     add_context("openmp_available", PERNIX_BENCH_OPENMP_AVAILABLE);
     add_context("operating_system", host.operating_system);
+    add_context("kernel_version", host.kernel_version);
+    add_context("cpu_architecture", host.architecture);
+    add_context("experiment_timestamp_utc", utc_timestamp());
+    add_context("container_image", container_image == nullptr || *container_image == '\0' ? "unavailable" : container_image);
     add_context("cpu_model", host.cpu_model);
     add_context("available_logical_cpus", std::to_string(host.available_logical_cpus));
     add_context("openmp_processors", std::to_string(host.openmp_processors));
@@ -300,8 +323,15 @@ inline void add_benchmark_metadata(const std::uint64_t seed, const validation::D
     add_context("slurm_node", slurm_value("SLURMD_NODENAME"));
     add_context("slurm_cpu_allocation", slurm_value("SLURM_CPUS_PER_TASK"));
     add_context("slurm_partition", slurm_value("SLURM_JOB_PARTITION"));
+    add_context("slurm_account", slurm_value("SLURM_JOB_ACCOUNT"));
+    add_context("slurm_gpu_allocation", slurm_value("SLURM_GPUS_ON_NODE"));
+    add_context("openmp_environment_threads", slurm_value("OMP_NUM_THREADS"));
+    add_context("openmp_environment_places", slurm_value("OMP_PLACES"));
+    add_context("openmp_environment_proc_bind", slurm_value("OMP_PROC_BIND"));
     add_context("dataset_seed", std::to_string(seed));
     add_context("dataset_distribution", std::string(validation::distribution_name(distribution)));
+    add_context("dataset_generator", "splitmix64-v1");
+    add_context("rounding_mode", "nearest-even");
     add_context("benchmark_suite", std::string(suite));
     add_context("backend_registry", registry_summary);
 #if defined(PERNIX_BENCHMARK_OPENMP)

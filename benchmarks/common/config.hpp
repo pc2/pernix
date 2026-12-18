@@ -52,6 +52,7 @@ struct Options {
     bool automatic_openmp  = false;
     bool openmp_single = false;
     bool explicit_sequential = false;
+    int cuda_device_ordinal = 0;
     std::size_t min_bytes_per_thread = 16384;
 };
 
@@ -252,7 +253,7 @@ inline bool parse_custom_options(int& argc, char** argv, Options& options, std::
             if (!validation::parse_distribution(value, options.distribution)) {
                 error =
                     "invalid --pernix-distribution; use uniform, normal, constant, zero, increasing, decreasing, "
-                    "quantization-boundary, or saturation-boundary";
+                    "correlated, quantization-boundary, saturation-boundary, or exceptional";
                 return false;
             }
         } else if (name == "seed") {
@@ -260,6 +261,13 @@ inline bool parse_custom_options(int& argc, char** argv, Options& options, std::
                 error = "invalid --pernix-seed; use an unsigned decimal or hexadecimal integer";
                 return false;
             }
+        } else if (name == "cuda-device") {
+            std::uint64_t parsed = 0;
+            if (!parse_unsigned(value, parsed) || parsed > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+                error = "invalid --pernix-cuda-device; use a nonnegative visible CUDA device ordinal";
+                return false;
+            }
+            options.cuda_device_ordinal = static_cast<int>(parsed);
         } else {
             error = "unknown PERNIX option: --pernix-" + std::string(name);
             return false;

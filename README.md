@@ -1267,7 +1267,9 @@ The scalar implementation is the single portable backend and contains no explici
 autovectorize independent scalar loops. The benchmark framework measures all six scalar operations and compares fused
 and staged compression/decompression pipelines. It uses Google Benchmark, Meson, shared capability filtering,
 deterministic validation data, JSON metadata, and optional OpenMP measurement. See
-[benchmarks/README.md](benchmarks/README.md) for builds, suites, filters, profiling, and Slurm instructions. The
+[benchmarks/README.md](benchmarks/README.md) for builds, suites, filters, profiling, reproducible experiment
+configurations, result analysis, figure generation, and Slurm instructions. Benchmark JSON and analysis outputs belong
+outside the repository, by default under `$HOME/.cache/pernix/experiments/`. The
 separate [historical benchmark repository](https://github.com/pc2/pernix-benchmark) is retained for reproducing prior
 research results; it is not a dependency of the in-tree framework.
 

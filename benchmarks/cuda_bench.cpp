@@ -4,7 +4,10 @@
 #include <pernix/pipeline.hpp>
 
 #include <benchmark/benchmark.h>
+#include <validation/datasets.hpp>
 #include <validation/oracle.hpp>
+
+#include "common/config.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -35,6 +39,8 @@ struct Context {
     std::size_t values_per_block{};
     std::size_t value_count{};
     std::size_t packed_bytes{};
+    int device_ordinal{};
+    bool single_codec_block{};
     cuda::Execution execution{};
     cudaStream_t stream{};
     cudaEvent_t start{};
@@ -92,25 +98,30 @@ struct Context {
     }
 
     bool initialize(const unsigned requested_bits = 12, const unsigned requested_block_bytes = 64,
-                    const std::size_t requested_codec_block_count = codec_blocks) {
+                    const std::size_t requested_codec_block_count = codec_blocks, const int requested_device = 0,
+                    const std::uint64_t seed = 0x5045524e4958ULL,
+                    const validation::Distribution distribution = validation::Distribution::Uniform,
+                    const bool requested_single_codec_block = false) {
         if (requested_bits == 0 || requested_bits > 32 ||
             (requested_block_bytes != 64 && requested_block_bytes != 128 && requested_block_bytes != 256 &&
              requested_block_bytes != 512 && requested_block_bytes != 1024) || requested_codec_block_count == 0) return false;
         bits = requested_bits;
         block_bytes = requested_block_bytes;
         codec_block_count = requested_codec_block_count;
+        device_ordinal = requested_device;
+        single_codec_block = requested_single_codec_block;
         values_per_block = static_cast<std::size_t>(block_bytes) * 8U / bits;
         if (codec_block_count > static_cast<std::size_t>(-1) / values_per_block ||
             codec_block_count > static_cast<std::size_t>(-1) / block_bytes) return false;
         value_count = codec_block_count * values_per_block;
         packed_bytes = codec_block_count * block_bytes;
         int count = 0;
-        if (!cuda::device_count(count) || count == 0) return false;
-        if (cudaSetDevice(0) != cudaSuccess || cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
+        if (!cuda::device_count(count) || requested_device < 0 || requested_device >= count) return false;
+        if (cudaSetDevice(requested_device) != cudaSuccess || cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
             !cuda::current_execution(execution, stream))
             return false;
         cuda::DeviceProperties properties{};
-        if (!cuda::device_properties(0, properties)) return false;
+        if (!cuda::device_properties(requested_device, properties)) return false;
         capability = properties.major * 10 + properties.minor;
         if (cudaEventCreate(&start) != cudaSuccess || cudaEventCreate(&stop) != cudaSuccess) return false;
         if (!allocate(input, value_count) || !allocate(input64, value_count) || !allocate(decoded, value_count) ||
@@ -128,11 +139,9 @@ struct Context {
         host_transfer_decoded.resize(value_count);
         host_transfer_decoded64.resize(value_count);
         std::vector<std::uint32_t> host_raw(value_count);
-        for (std::size_t i = 0; i < value_count; ++i) {
-            host_input[i] = static_cast<float>(static_cast<int>(i % 211U) - 105) / 8.0F;
-            host_input64[i] = static_cast<double>(static_cast<int>(i % 211U) - 105) / 8.0;
-            host_raw[i] = static_cast<std::uint32_t>((i * 2654435761U) ^ (i << 17U));
-        }
+        if (!validation::fill_float_dataset<float>(host_input, bits, seed, distribution)) return false;
+        if (!validation::fill_float_dataset<double>(host_input64, bits, seed, distribution)) return false;
+        if (!validation::fill_raw_dataset(host_raw, bits, seed ^ 0x52415744415441ULL, distribution)) return false;
         if (cudaMemcpyAsync(input, host_input.data(), value_count * sizeof(float), cudaMemcpyHostToDevice, stream) != cudaSuccess ||
             cudaMemcpyAsync(input64, host_input64.data(), value_count * sizeof(double), cudaMemcpyHostToDevice, stream) != cudaSuccess ||
             cudaMemcpyAsync(raw, host_raw.data(), value_count * sizeof(std::uint32_t), cudaMemcpyHostToDevice, stream) != cudaSuccess)
@@ -233,6 +242,7 @@ struct Context {
 
 struct TransferCase {
     std::size_t bytes{};
+    int device_ordinal{};
     cuda::OwnedStream owned_stream;
     cuda::Execution execution{};
     cudaEvent_t start{};
@@ -251,16 +261,18 @@ struct TransferCase {
         if (stop != nullptr) static_cast<void>(cudaEventDestroy(stop));
     }
 
-    bool initialize(const std::size_t requested_bytes) {
+    bool initialize(const std::size_t requested_bytes, const int requested_device) {
         if (requested_bytes == 0) return false;
         bytes = requested_bytes;
+        device_ordinal = requested_device;
         int count = 0;
         cuda::DeviceProperties properties{};
-        if (!cuda::device_count(count) || count == 0 || !cuda::device_properties(0, properties)) return false;
+        if (!cuda::device_count(count) || requested_device < 0 || requested_device >= count ||
+            !cuda::device_properties(requested_device, properties)) return false;
         capability = properties.major * 10 + properties.minor;
-        if (!owned_stream.create(0) || !cuda::current_execution(execution, owned_stream.get()) ||
+        if (!owned_stream.create(requested_device) || !cuda::current_execution(execution, owned_stream.get()) ||
             cudaEventCreate(&start) != cudaSuccess || cudaEventCreate(&stop) != cudaSuccess ||
-            !device_source.reserve(0, bytes) || !device_destination.reserve(0, bytes) ||
+            !device_source.reserve(requested_device, bytes) || !device_destination.reserve(requested_device, bytes) ||
             !pinned_source.reserve(bytes) || !pinned_destination.reserve(bytes)) return false;
 
         pageable_source.resize(bytes);
@@ -543,7 +555,7 @@ void run_cpu_host_pipeline_timing(benchmark::State& state, const std::shared_ptr
 
 cuda::HostPipelineConfig make_host_pipeline_config(const Context& context, const unsigned streams) {
     cuda::HostPipelineConfig config{};
-    config.device_ordinal = 0;
+    config.device_ordinal = context.device_ordinal;
     config.bit_width = context.bits;
     config.block_bytes = context.block_bytes;
     config.strategy = cuda::PipelineStrategy::Fused;
@@ -666,14 +678,14 @@ void register_sized_transfer(std::size_t& registered, const std::shared_ptr<Tran
     ++registered;
 }
 
-void register_transfer_size_matrix(std::size_t& registered) {
+void register_transfer_size_matrix(std::size_t& registered, const int device_ordinal) {
     constexpr std::array<std::size_t, 8> sizes{
         4U * 1024U, 32U * 1024U, 256U * 1024U, 1U * 1024U * 1024U,
         4U * 1024U * 1024U, 16U * 1024U * 1024U, 64U * 1024U * 1024U,
         256U * 1024U * 1024U};
     for (const auto bytes : sizes) {
         auto transfer = std::make_shared<TransferCase>();
-        if (!transfer->initialize(bytes)) {
+        if (!transfer->initialize(bytes, device_ordinal)) {
             std::fprintf(stderr, "PERNIX transfer benchmark unavailable for %zu bytes\n", bytes);
             continue;
         }
@@ -774,7 +786,7 @@ void run_allocation_timing(benchmark::State& state, const std::shared_ptr<Contex
             if (status) status = allocation.reset();
         } else {
             cuda::DeviceBuffer<std::byte> allocation;
-            status = allocation.reserve(0, context->value_count * sizeof(float));
+            status = allocation.reserve(context->device_ordinal, context->value_count * sizeof(float));
             if (status) status = allocation.reset();
         }
         const auto after = std::chrono::steady_clock::now();
@@ -1075,22 +1087,23 @@ void register_execution_selection(std::size_t& registered) {
 }
 }  // namespace
 
-std::size_t register_cuda_benchmarks() {
+std::size_t register_cuda_benchmarks(const Options& options) {
     int device_count = 0;
     cuda::DeviceProperties properties{};
     int driver_version = 0;
     int runtime_version = 0;
     std::size_t free_device_memory = 0;
     std::size_t total_device_memory = 0;
-    if (!cuda::device_count(device_count) || device_count == 0 || cudaSetDevice(0) != cudaSuccess ||
-        !cuda::device_properties(0, properties) || cudaDriverGetVersion(&driver_version) != cudaSuccess ||
+    if (!cuda::device_count(device_count) || options.cuda_device_ordinal < 0 || options.cuda_device_ordinal >= device_count ||
+        cudaSetDevice(options.cuda_device_ordinal) != cudaSuccess ||
+        !cuda::device_properties(options.cuda_device_ordinal, properties) || cudaDriverGetVersion(&driver_version) != cudaSuccess ||
         cudaRuntimeGetVersion(&runtime_version) != cudaSuccess ||
         cudaMemGetInfo(&free_device_memory, &total_device_memory) != cudaSuccess) {
         std::fprintf(stderr, "PERNIX CUDA benchmarks unavailable: device metadata query failed\n");
         return 0;
     }
     benchmark::AddCustomContext("cuda_device", properties.name);
-    benchmark::AddCustomContext("cuda_device_ordinal", "0");
+    benchmark::AddCustomContext("cuda_device_ordinal", std::to_string(options.cuda_device_ordinal));
     benchmark::AddCustomContext("cuda_compute_capability",
                                 std::to_string(properties.major) + "." + std::to_string(properties.minor));
     benchmark::AddCustomContext("cuda_driver_version", std::to_string(driver_version));
@@ -1098,14 +1111,18 @@ std::size_t register_cuda_benchmarks() {
     benchmark::AddCustomContext("cuda_minimum_compiled_capability", std::to_string(cuda::minimum_compute_capability()));
     benchmark::AddCustomContext("cuda_free_memory_at_registration", std::to_string(free_device_memory));
     benchmark::AddCustomContext("cuda_total_memory", std::to_string(total_device_memory));
+    benchmark::AddCustomContext("cuda_dataset_seed", std::to_string(options.seed));
+    benchmark::AddCustomContext("cuda_dataset_distribution", std::string(validation::distribution_name(options.distribution)));
 
     std::size_t registered = 0;
     register_execution_selection(registered);
     const auto register_context = [&registered](const std::shared_ptr<Context>& context) {
         const auto suffix = std::string("bits:") + std::to_string(context->bits) + "/block:" +
                             std::to_string(context->block_bytes);
-        const auto workload_suffix = context->codec_block_count == codec_blocks
-            ? suffix : suffix + "/codecs:" + std::to_string(context->codec_block_count);
+        const auto size_label = context->single_codec_block
+            ? std::string("single")
+            : std::to_string(context->value_count * sizeof(float));
+        const auto workload_suffix = suffix + "/size:" + size_label;
         const auto named = [&workload_suffix](const char* prefix) { return std::string(prefix) + workload_suffix; };
         const auto values = context->value_count;
         const auto packed = context->packed_bytes;
@@ -1272,7 +1289,6 @@ std::size_t register_cuda_benchmarks() {
                                        TransferCopyKind::PinnedToHost);
                 register_allocation(registered, context, named("cuda/allocation/device/cold/").c_str(), false);
                 register_allocation(registered, context, named("cuda/allocation/pinned-host/cold/").c_str(), true);
-                register_transfer_size_matrix(registered);
             }
         } else if (context->bits == 12 && (context->block_bytes == 64 || context->block_bytes == 1024)) {
             std::fprintf(stderr, "PERNIX CUDA host benchmark preflight unavailable at block size %u, %zu codec blocks\n",
@@ -1280,32 +1296,74 @@ std::size_t register_cuda_benchmarks() {
         }
     };
 
-    for (unsigned bits = 1; bits <= 32; ++bits) {
-        auto context = std::make_shared<Context>();
-        if (!context->initialize(bits, 64)) {
-            std::fprintf(stderr, "PERNIX CUDA benchmark preflight unavailable at width %u, block size 64\n", bits);
-            continue;
+    const auto benchmark_filter = benchmark::GetBenchmarkFilter();
+    const bool transfer_matrix_requested = benchmark_filter.find("cuda/transfer") != std::string::npos ||
+                                           benchmark_filter.find("cuda/staging") != std::string::npos;
+    const bool custom_dimensions = options.custom_bits || options.custom_blocks || options.custom_sizes;
+    if (custom_dimensions) {
+        const auto& bits_values = options.bit_widths;
+        const auto& block_values = options.block_sizes;
+        const auto& size_values = options.sizes;
+        for (const unsigned bits : bits_values) {
+            for (const unsigned block_bytes : block_values) {
+                const std::size_t values_per_block = static_cast<std::size_t>(block_bytes) * 8U / bits;
+                const std::size_t logical_bytes_per_block = values_per_block * sizeof(float);
+                for (const auto& size : size_values) {
+                    std::size_t blocks = 1;
+                    if (!size.single_block) {
+                        if (size.bytes > std::numeric_limits<std::size_t>::max()) {
+                            std::fprintf(stderr, "PERNIX CUDA benchmark size exceeds host addressable memory\n");
+                            continue;
+                        }
+                        const std::size_t requested = static_cast<std::size_t>(size.bytes);
+                        blocks = requested / logical_bytes_per_block +
+                                 (requested % logical_bytes_per_block != 0 ? 1U : 0U);
+                    }
+                    if (blocks == 0 || blocks > std::numeric_limits<std::uint32_t>::max()) {
+                        std::fprintf(stderr, "PERNIX CUDA benchmark workload is too large: bits=%u block=%u\n", bits, block_bytes);
+                        continue;
+                    }
+                    auto context = std::make_shared<Context>();
+                    if (!context->initialize(bits, block_bytes, blocks, options.cuda_device_ordinal, options.seed,
+                                             options.distribution, size.single_block)) {
+                        std::fprintf(stderr, "PERNIX CUDA benchmark preflight unavailable: device=%d bits=%u block=%u blocks=%zu\n",
+                                     options.cuda_device_ordinal, bits, block_bytes, blocks);
+                        continue;
+                    }
+                    register_context(context);
+                }
+            }
         }
-        register_context(context);
-    }
-    for (const unsigned block_bytes : {128U, 256U, 512U, 1024U}) {
-        auto context = std::make_shared<Context>();
-        if (!context->initialize(12, block_bytes)) {
-            std::fprintf(stderr, "PERNIX CUDA benchmark preflight unavailable at width 12, block size %u\n", block_bytes);
-            continue;
+    } else {
+        for (unsigned bits = 1; bits <= 32; ++bits) {
+            auto context = std::make_shared<Context>();
+            if (!context->initialize(bits, 64, codec_blocks, options.cuda_device_ordinal, options.seed, options.distribution)) {
+                std::fprintf(stderr, "PERNIX CUDA benchmark preflight unavailable at width %u, block size 64\n", bits);
+                continue;
+            }
+            register_context(context);
         }
-        register_context(context);
-    }
-    for (const auto& [block_bytes, blocks] : {std::pair{64U, std::size_t{1}},
-                                              std::pair{1024U, std::size_t{8192}}}) {
-        auto context = std::make_shared<Context>();
-        if (!context->initialize(12, block_bytes, blocks)) {
-            std::fprintf(stderr, "PERNIX CUDA benchmarks unavailable at width 12, block size %u, %zu codec blocks\n",
-                         block_bytes, blocks);
-            continue;
+        for (const unsigned block_bytes : {128U, 256U, 512U, 1024U}) {
+            auto context = std::make_shared<Context>();
+            if (!context->initialize(12, block_bytes, codec_blocks, options.cuda_device_ordinal, options.seed, options.distribution)) {
+                std::fprintf(stderr, "PERNIX CUDA benchmark preflight unavailable at width 12, block size %u\n", block_bytes);
+                continue;
+            }
+            register_context(context);
         }
-        register_context(context);
+        for (const auto& [block_bytes, blocks] : {std::pair{64U, std::size_t{1}},
+                                                  std::pair{1024U, std::size_t{8192}}}) {
+            auto context = std::make_shared<Context>();
+            if (!context->initialize(12, block_bytes, blocks, options.cuda_device_ordinal, options.seed,
+                                     options.distribution, blocks == 1)) {
+                std::fprintf(stderr, "PERNIX CUDA benchmarks unavailable at width 12, block size %u, %zu codec blocks\n",
+                             block_bytes, blocks);
+                continue;
+            }
+            register_context(context);
+        }
     }
+    if (transfer_matrix_requested) register_transfer_size_matrix(registered, options.cuda_device_ordinal);
     if (registered == 0)
         std::fprintf(stderr, "PERNIX CUDA benchmarks unavailable: device discovery or correctness preflight failed\n");
     return registered;

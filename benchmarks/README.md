@@ -147,6 +147,12 @@ enabled, Meson first checks for a system installation and has a WrapDB fallback 
 meson setup build-bench --buildtype=release -Dbenchmarks=enabled -Dopenmp=disabled
 meson compile -C build-bench
 
+# Native GCC / Clang experiment smoke runs
+CC=gcc CXX=g++ meson setup build-gcc --buildtype=release -Dcuda=disabled -Dbenchmarks=enabled -Dopenmp=disabled
+meson compile -C build-gcc
+CC=clang CXX=clang++ meson setup build-clang --buildtype=release -Dcuda=disabled -Dbenchmarks=enabled -Dopenmp=disabled
+meson compile -C build-clang
+
 # OpenMP production and benchmark build
 meson setup build-bench-openmp --buildtype=release -Dbenchmarks=enabled -Dopenmp=enabled
 meson compile -C build-bench-openmp
@@ -217,8 +223,9 @@ Available PERNIX options all use `--pernix-name=value` syntax:
 | `--pernix-sequential-policy` | `direct` (default) or `explicit` (names add `/policy:explicit`) |
 | `--pernix-openmp-mode` | `forced` (default, historical names) or `auto` (names add `/mode:auto`) |
 | `--pernix-min-bytes-per-thread` | Threshold for automatic execution; default `16384` logical bytes |
-| `--pernix-distribution` | `uniform`, `normal`, `constant`, `zero`, `increasing`, `decreasing`, `quantization-boundary`, `saturation-boundary` |
+| `--pernix-distribution` | `uniform`, `normal`, `constant`, `zero`, `increasing`, `decreasing`, `correlated`, `quantization-boundary`, `saturation-boundary`, `exceptional` |
 | `--pernix-seed` | Unsigned decimal or hexadecimal seed |
+| `--pernix-cuda-device` | Nonnegative ordinal among visible CUDA devices; default `0` |
 
 Google Benchmark options remain available, including `--benchmark_filter`, `--benchmark_list_tests`,
 `--benchmark_min_time`, `--benchmark_min_warmup_time`, `--benchmark_repetitions`,
@@ -341,7 +348,7 @@ runtime architecture, CPU model/features, current main-thread affinity, OpenMP r
 details when available, OpenMP state, seed, distribution, and Slurm variables. With `OMP_PROC_BIND`, the initial thread
 may be bound to one place; the benchmark uses `omp_get_num_procs()` to validate worker requests and records the thread
 mask separately. Unavailable host data is recorded as `unavailable`. Keep results outside the source
-tree; a recommended layout is `benchmark-results/<timestamp>-<host>-<commit>/results.json`.
+tree; the reproducibility runner defaults to `$HOME/.cache/pernix/experiments/<experiment-id>/<run-id>/`.
 
 ```bash
 build-bench/benchmarks/pernix-bench --pernix-suite=standard \
@@ -413,10 +420,10 @@ OpenMP builds) parallel output equivalence for one-block and remainder batches. 
 and fallback-only variants; it validates all six operation listings, widths 1, 9, 24, 25, 31, and 32, JSON
 metadata/counters, and selected sequential/OpenMP smoke cases without performance thresholds.
 
-The benchmark framework does not add CUDA support, cache eviction, NUMA first-touch control, hardware-counter integration,
-or CI speed thresholds. The initial benchmark
-VM is virtualized and is suitable for functional validation and preliminary comparisons only. Slurm execution on Otus
-or Noctua 2 and physical HPC baselines must be run separately.
+The framework has optional CUDA device, transfer, staged/fused, allocation, and host-facing pipeline benchmarks. It does
+not implement cache eviction, NUMA first-touch control, or hardware-counter collection. The initial benchmark VM is
+virtualized and is suitable for functional validation and preliminary comparisons only. Slurm execution on Otus or
+Noctua 2 and physical HPC baselines must be run separately.
 
 PEXT/PDEP performance depends on the CPU implementation. Published `uops.info` measurements report about 19 cycles of
 throughput for 64-bit register PEXT and PDEP on AMD Zen 2, compared with about one instruction per cycle and three-cycle
@@ -426,3 +433,176 @@ the target CPU and do not infer a vendor-wide dispatch rule from the BMI2 featur
 [PEXT](https://uops.info/html-instr/PEXT_R64_R64_R64.html),
 [PDEP](https://uops.info/html-instr/PDEP_R64_R64_R64.html), and
 [Agner Fog instruction tables](https://www.agner.org/optimize/instruction_tables.pdf).
+
+## Reproducible experiment runner
+
+Use the versioned experiment specifications in `benchmarks/configs/` with the in-tree runner. It reuses
+`pernix-bench`; no separate benchmark binary is added. Every run keeps the original Google Benchmark JSON, command,
+stdout/stderr, normalized v1 envelope, configuration hash, source state, machine/build metadata, and the declared
+timing boundary outside the checkout by default, under `$HOME/.cache/pernix/experiments/`.
+
+```bash
+meson setup build-bench --buildtype=release -Dbenchmarks=enabled -Dopenmp=enabled
+meson compile -C build-bench
+python3 benchmarks/tools/run_experiment.py --config benchmarks/configs/cpu-smoke.json
+```
+
+The runner invokes an argument vector without a shell, checks the experiment configuration, preserves the raw JSON,
+and rejects failed, skipped, duplicate, non-finite, non-positive, or unit-ambiguous timing records. Existing benchmark
+preflight checks remain responsible for oracle correctness before timed execution. `expected_context` and
+`required_case_patterns` can assert that the actual build/device/case selection matches the intended experiment. A
+configuration's filter and case patterns identify the implementation actually timed; names are not rewritten to
+match a requested backend after fallback.
+
+For the validated P4000 environment, build and run inside the existing rootless CUDA 12.9.2 development image. The
+image used for the Goal 07a smoke run had immutable ID
+`sha256:461081f5c57665db7e3215471546dbb5cfc8fb7f3dbe6cbd66121961304bb30a`, derived from the
+`nvidia/cuda:12.9.2-devel-ubuntu24.04` toolkit base. Keep the result directory on the host cache mount:
+
+```bash
+mkdir -p "$HOME/.cache/pernix/experiments" "$HOME/.cache/pernix/build/cuda-smoke"
+docker run --rm --gpus all \
+  -e PERNIX_CONTAINER_IMAGE=sha256:461081f5c57665db7e3215471546dbb5cfc8fb7f3dbe6cbd66121961304bb30a \
+  -v "$PWD:/workspace" \
+  -v "$HOME/.cache/pernix:/pernix-cache" \
+  -w /workspace --entrypoint bash pernix-cuda-dev:12.9.2 -c '
+    nvidia-smi -L &&
+    meson setup /pernix-cache/build/cuda-smoke /workspace --buildtype=release \
+      -Dcuda=enabled -Dpernix_cuda_architectures=61 -Dbenchmarks=enabled -Dtests=enabled \
+      -Dopenmp=disabled -Dinstall=false &&
+    meson compile -C /pernix-cache/build/cuda-smoke -j 1 &&
+    python3 benchmarks/tools/run_experiment.py \
+      --config benchmarks/configs/cuda-smoke.json \
+      --exe /pernix-cache/build/cuda-smoke/benchmarks/pernix-bench \
+      --output-dir /pernix-cache/experiments
+  '
+```
+
+Use the base image and the same CUDA 12.9 toolchain for `sm_89` compilation on a compatible build host; native
+execution must be performed on the matching GPU. Do not treat compile-only results as native measurements. The generic
+experiment runner also works with a site-provided image and records its identity through `PERNIX_CONTAINER_IMAGE`.
+
+The versioned configuration schema is `schema/experiment-v1.schema.json`. The runner performs dependency-free
+structural and result validation using the same required fields; JSON Schema validation can also be run with an
+external validator, but no validation package is needed to run experiments. Normalized result files use
+`schema/results-v1.schema.json` and retain the complete original Google Benchmark result object under
+`benchmark_results`.
+
+### Standard dimensions and timing boundaries
+
+The CPU benchmark registration accepts explicit bit widths, compressed block byte sizes, nominal uncompressed input
+sizes, deterministic dataset/seed, and execution policy/thread counts through `--pernix-*` options. All 32 widths and
+all layouts (64, 128, 256, 512, and 1024 bytes) are selectable. Nominal byte sizes are rounded up to whole independent
+codec blocks; result names and counters report actual codec blocks and bytes. `full-matrix-cpu.json` records a full
+dimension specification, while `cpu-smoke.json` is intentionally short. Use a reserved machine before selecting the
+full matrix.
+
+The benchmark names identify operation, backend, value type, sign interpretation where applicable, stage/pipeline,
+memory path, size, CPU policy, and OpenMP thread count. Dataset families are uniform deterministic values,
+approximate-normal values, constant, zero, increasing, decreasing, correlated/smooth, quantization-boundary,
+saturation-boundary, and exceptional floating-point values. All are seeded; the seed and distribution are emitted in
+Google Benchmark context. Exceptional input includes signed zero, NaN, infinities, a subnormal, a half-step neighbor,
+and saturation values. Correctness preflight must pass before any measured sample is accepted.
+
+`cuda-smoke.json` selects visible CUDA device ordinal 0 by default; change `--pernix-cuda-device` for another visible
+ordinal or use `CUDA_VISIBLE_DEVICES` to control visibility. Explicit custom dimensions make the CUDA registration use
+the selected widths, block layouts, and nominal sizes. Without custom dimensions, the established CUDA catalog is
+retained for compatibility. `cuda-transfer-smoke.json` selects transfer microbenchmarks. CUDA names distinguish
+device-only event timing, host submission, completed operation, transfer-inclusive and host-to-host cases, pageable
+versus pinned memory, cold allocation, warm reusable resources, staged/fused strategy, chunk count, and stream count.
+The fixed transfer-size catalog currently covers 4 KiB through 256 MiB. GPU metadata in the normalized envelope is
+supplemented by `nvidia-smi` when available; missing fields are recorded as unavailable.
+
+The timing boundary is mandatory in each experiment configuration:
+
+| Boundary | Includes | Excludes |
+|---|---|---|
+| `cpu_host_resident` | CPU operation and requested CPU dispatch/policy | Data generation and oracle work |
+| `gpu_device_resident` | Every selected device kernel, timed with CUDA events on its stream | Host/device transfer and allocation |
+| `transfer_only` | The named copy or staging action | Codec kernel execution unless the name says transfer-inclusive |
+| `gpu_host_to_host` | Submission, transfers, kernels, required waits, and host staging copies | Cold context/resource construction unless selected |
+| `cold_start` | Explicitly named context/allocation construction plus operation | Repeated warm-resource behavior |
+| `warm_reusable` | Operation using already-created reusable resources | Initial allocation/context construction |
+
+Do not compare results across different timing boundaries. `real_time` is elapsed time per benchmark iteration in the
+Google Benchmark row's declared unit. `uncompressed_GiB_per_second` is logical uncompressed codec payload divided by
+iteration time; `compressed_GiB_per_second` uses the actual serialized bytes. `values_per_second` counts codec values.
+`actual_compression_ratio` is logical uncompressed bytes divided by compressed bytes. `input_GiB_per_second` and
+`output_GiB_per_second` describe the actual direction for that operation. `ns_per_value` and `ns_per_block` are inverse
+rates. Cycles/value is omitted unless a benchmark explicitly supplies measured hardware cycles. The existing
+`logical_GiB_per_second` and `compression_ratio` counters remain aliases for compatibility.
+
+### Metadata, statistics, and compatible comparisons
+
+The executable records source revision/dirty state, compiler and flags, Meson/Google Benchmark versions, build type,
+compiled/runtime backends, OS/kernel, CPU model/architecture/features, affinity, core/cache/NUMA/memory metadata,
+OpenMP environment and actual worker counts, SVE vector lengths, seed/distribution, and Slurm allocation fields.
+The runner adds UTC timestamps, compiler/build tools, visible NVIDIA device properties and clocks/temperature when
+`nvidia-smi` supports them, container image identity from `PERNIX_CONTAINER_IMAGE`, full run configuration, and raw
+command. Values the environment cannot provide are marked `unavailable`; they are not inferred from advertised
+hardware specifications.
+
+For planned scientific runs, use at least 5 independent repetitions and a declared minimum per-repetition measurement
+duration appropriate to the workload (normally at least 1 second for stable throughput cases). Preserve every raw
+observation. `analyze_results.py` reports mean, sample standard deviation, median, quartiles/IQR, coefficient of
+variation, outlier flags, and a deterministic bootstrap 95% confidence interval for the median when there are at least
+five observations. Outliers remain in all summaries; they are flagged, never silently removed. A 5% coefficient of
+variation is the default instability warning threshold and is not a pass/fail limit.
+
+```bash
+python3 benchmarks/tools/analyze_results.py \
+  "$HOME"/.cache/pernix/experiments/*/*/results-v1.json \
+  --json "$HOME"/.cache/pernix/analysis/summary-v1.json \
+  --csv "$HOME"/.cache/pernix/analysis/summary.csv
+python3 benchmarks/tools/plot_results.py \
+  "$HOME"/.cache/pernix/analysis/summary-v1.json \
+  --output "$HOME"/.cache/pernix/analysis/figure.svg
+```
+
+Speedup is emitted only for runs that explicitly declare the same comparison group/key and timing boundary with one
+baseline and one candidate, and matching `operation`, `bits`, `block_bytes`, `value_type`, `sign_mode`, `dataset`,
+`seed`, `rounding`, and `workload_bytes` compatibility fields. This allows staged/fused or backend names to differ
+without allowing incompatible workloads to be divided. Parallel scaling/efficiency requires an explicit scaling group
+and worker count. Smoke data is for plumbing validation only; it is not scientific evidence or a final conclusion.
+Native CPU, native GPU, QEMU, Intel SDE, and compile-only results must be labeled separately. QEMU/SDE timing must never
+be represented as native throughput.
+
+### Slurm preparation
+
+`slurm/benchmark.sbatch` takes partition/account/GPU requests through the site's normal `sbatch` arguments and does not
+encode unverified PC² settings. `PERNIX_CONFIG` selects a checked-in experiment specification. Optional
+`PERNIX_ENV_INIT_SCRIPT` and `PERNIX_MODULES` let the operator load site-specific software without committing site
+configuration. Set `PERNIX_RESULT_ROOT` to a suitable external filesystem. The default is the user's cache directory.
+No cluster jobs are submitted by this workflow.
+
+```bash
+sbatch --partition="$PARTITION" --account="$ACCOUNT" \
+  --cpus-per-task=4 --gres=gpu:1 \
+  --export=ALL,PERNIX_CONFIG=benchmarks/configs/cuda-smoke.json \
+  benchmarks/slurm/benchmark.sbatch
+```
+
+The script requires an actual Slurm allocation and affinity; it does not guess partitions, accounts, modules, or GPU
+types. Check local allocations and site policies before submitting any job.
+
+### Repository report and history maintenance
+
+Implementation and development reports belong in an external archive, not in the repository. The Goal 07a cleanup
+archived the tracked root `*_REPORT.txt` files under the operator's `$HOME/.cache/pernix/reports/modernization/` archive
+and removes them from the current development tree. User-facing instructions and API documentation remain in the
+README files. Generated benchmark JSON, logs, sanitizer output, profiler captures, PTX, CUBIN, SASS, and build products
+belong outside Git.
+
+Do not create further `modernization/*` milestone tags. Existing version and release tags must be retained. At the
+start of Goal 07a, local modernization tags covered goal-01 through goal-06c; remote modernization tags covered goal-01
+through goal-06b. Inventory live refs again before any future cleanup. The signed goal-06c tag is local and is retained
+as historical evidence during this goal.
+
+The eventual removal of historical report blobs and modernization milestone tags is intentionally deferred. Only
+after a separate explicit acceptance: create and verify a fresh all-refs bundle; inventory every affected branch, tag,
+PR, and remote; make a fresh mirror clone; run a history rewrite there with the approved path and tag exclusions;
+verify all named reports are absent from every retained commit, preserve `main`, `cuda`, meaningful integration/feature
+branches and all version/release tags, run `git fsck --full`, and compare preserved source trees and signed release refs.
+Review the candidate rewritten refs and archive hash before any coordinated remote update. Do not rewrite or force-push
+published history as part of Goal 07a. The complete historical report-path inventory and tag-tip manifest are kept in
+the external `BENCHMARK_REPRODUCIBILITY_REPORT.txt`.

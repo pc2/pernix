@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "experiment_id": "cpu-full-matrix",
+  "description": "Explicit full CPU dimensions. Run only on a reserved evaluation host; this is a specification, not a smoke test.",
+  "benchmark_executable": "build-bench/benchmarks/pernix-bench",
+  "benchmark_filter": "cpu/.*",
+  "timing_boundary": "cpu_host_resident",
+  "pernix_options": {
+    "suite": "full",
+    "bits": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
+    "blocks": [64, 128, 256, 512, 1024],
+    "sizes": [4096, 32768, 262144, 1048576, 4194304, 67108864, 268435456],
+    "distribution": "uniform",
+    "seed": "0x5045524e4958"
+  },
+  "google_benchmark": {"min_time": "1s", "min_warmup_time": 0.5, "repetitions": 7},
+  "required_case_patterns": ["cpu/scalar/compress/", "cpu/scalar/decompress/", "cpu/scalar/quantize/", "cpu/scalar/pack/"]
+}

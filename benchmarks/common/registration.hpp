@@ -80,7 +80,7 @@ struct RegistryReport {
 
 std::size_t register_runtime_dispatch_benchmarks(const Options& options);
 #if defined(PERNIX_BENCHMARK_CUDA)
-std::size_t register_cuda_benchmarks();
+std::size_t register_cuda_benchmarks(const Options& options);
 #endif
 
 inline void add_filtered(RegistryReport& report, const validation::BackendDescriptor& descriptor, const validation::Operation operation,
@@ -1368,7 +1368,7 @@ inline RegistryReport register_benchmarks(const Options& options) {
     // registration time. Keep that work opt-in so ordinary CPU benchmark suites
     // remain CPU-only; a filter containing "cuda" explicitly selects the device suite.
     if (benchmark::GetBenchmarkFilter().find("cuda") != std::string::npos)
-        report.registered += register_cuda_benchmarks();
+        report.registered += register_cuda_benchmarks(options);
 #endif
 
     for (const auto operation :

@@ -14,9 +14,9 @@ sbatch --cpus-per-task=16 benchmarks/slurm/benchmark.sbatch
 ```
 
 The script requires `SLURM_CPUS_PER_TASK`, binds one task to its allocation, disables OpenMP dynamic teams, and defaults
-to sequential cases. Each run creates a unique `benchmark-results/<UTC>-<host>-<commit>-job<id>/` directory containing
-Google Benchmark JSON and a text log. The JSON context includes Slurm job, node, partition, and allocation metadata when
-Slurm provides those variables.
+to sequential cases. Each run writes outside the checkout under `$HOME/.cache/pernix/experiments/` by default; set
+`PERNIX_RESULT_ROOT` for another external filesystem. The JSON context includes Slurm job, node, partition, and
+allocation metadata when Slurm provides those variables.
 
 Configure a run through environment variables:
 
@@ -32,7 +32,10 @@ Configure a run through environment variables:
 | `PERNIX_MIN_TIME` | `1s` | Google Benchmark minimum duration in seconds; use the `s` suffix |
 | `PERNIX_REPETITIONS` | `5` | Repetitions per benchmark case |
 | `PERNIX_CPU_BIND` | `cores` | Value forwarded to `srun --cpu-bind` |
-| `PERNIX_RESULT_ROOT` | `$SLURM_SUBMIT_DIR/benchmark-results` | Parent directory for result runs |
+| `PERNIX_RESULT_ROOT` | `$HOME/.cache/pernix/experiments` | Parent directory for result runs |
+| `PERNIX_CONFIG` | unset | Versioned JSON experiment config run through the reproducibility runner |
+| `PERNIX_ENV_INIT_SCRIPT` | unset | Site environment setup script sourced by the batch job |
+| `PERNIX_MODULES` | unset | Space-separated site module names to load |
 
 Examples:
 
@@ -50,5 +53,6 @@ PERNIX_EXECUTION=openmp PERNIX_OMP_MODE=auto PERNIX_MIN_BYTES_PER_THREAD=16384 \
 For Otus and Noctua 2, use the account, partition, time limit, compiler, and module setup supplied by the current local
 research-computing documentation. Pass those site-specific options to `sbatch`, for example `--account="$ACCOUNT"`
 and `--partition="$PARTITION"`, and load the site's supported compiler and OpenMP runtime before running. The script
-does not assume personal accounts, partition names, module versions, or local Slurm policy. No cluster job was submitted
-as part of this framework work.
+does not assume personal accounts, partition names, module versions, or local Slurm policy. Set `PERNIX_CONFIG` to a
+checked-in experiment specification to preserve the command, metadata, and raw JSON in the versioned result envelope.
+No cluster job was submitted as part of this framework work.

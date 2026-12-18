@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "experiment_id": "cuda-device-smoke",
+  "description": "Bounded device-resident fused CUDA smoke run. Dimensions are selected explicitly and device selection uses the visible CUDA ordinal.",
+  "benchmark_executable": "build-cuda/benchmarks/pernix-bench",
+  "benchmark_filter": "cuda/device-only/fused-(compress|decompress)/.*bits:12/block:64",
+  "timing_boundary": "gpu_device_resident",
+  "pernix_options": {
+    "suite": "smoke",
+    "bits": [12],
+    "blocks": [64],
+    "sizes": [4096],
+    "cuda-device": 0,
+    "distribution": "uniform",
+    "seed": "0x5045524e4958"
+  },
+  "google_benchmark": {"min_time": "0.001s", "min_warmup_time": 0.001, "repetitions": 1},
+  "required_case_patterns": ["cuda/device-only/fused-compress/.*bits:12/block:64", "cuda/device-only/fused-decompress/.*bits:12/block:64"]
+}

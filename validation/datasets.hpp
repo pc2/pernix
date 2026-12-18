@@ -20,8 +20,10 @@ enum class Distribution : std::uint8_t {
     Zero,
     Increasing,
     Decreasing,
+    Correlated,
     QuantizationBoundary,
     SaturationBoundary,
+    Exceptional,
 };
 
 constexpr std::string_view distribution_name(const Distribution distribution) noexcept {
@@ -38,10 +40,14 @@ constexpr std::string_view distribution_name(const Distribution distribution) no
             return "increasing";
         case Distribution::Decreasing:
             return "decreasing";
+        case Distribution::Correlated:
+            return "correlated";
         case Distribution::QuantizationBoundary:
             return "quantization-boundary";
         case Distribution::SaturationBoundary:
             return "saturation-boundary";
+        case Distribution::Exceptional:
+            return "exceptional";
     }
     return "unknown";
 }
@@ -49,7 +55,8 @@ constexpr std::string_view distribution_name(const Distribution distribution) no
 inline bool parse_distribution(const std::string_view name, Distribution& distribution) noexcept {
     for (const auto candidate :
          {Distribution::Uniform, Distribution::Normal, Distribution::Constant, Distribution::Zero, Distribution::Increasing,
-          Distribution::Decreasing, Distribution::QuantizationBoundary, Distribution::SaturationBoundary}) {
+          Distribution::Decreasing, Distribution::Correlated, Distribution::QuantizationBoundary,
+          Distribution::SaturationBoundary, Distribution::Exceptional}) {
         if (distribution_name(candidate) == name) {
             distribution = candidate;
             return true;
@@ -102,6 +109,7 @@ bool fill_float_dataset(const std::span<FloatT> output, const unsigned bit_width
     SplitMix64 random(seed);
     const FloatT maximum_code = static_cast<FloatT>(signed_maximum(bit_width));
     const FloatT denominator  = maximum_code == FloatT{0} ? FloatT{1} : maximum_code;
+    FloatT correlated = FloatT{0};
     for (std::size_t index = 0; index < output.size(); ++index) {
         const FloatT unit        = random.template unit<FloatT>();
         const FloatT signed_unit = bit_width == 1 ? unit : unit * FloatT{2} - FloatT{1};
@@ -134,6 +142,16 @@ bool fill_float_dataset(const std::span<FloatT> output, const unsigned bit_width
                     output[index] = static_cast<FloatT>((index + 1U) % 2U);
                 }
                 break;
+            case Distribution::Correlated: {
+                if (index == 0) {
+                    correlated = signed_unit;
+                } else {
+                    const FloatT perturbation = (unit - FloatT{0.5}) * FloatT{0.02};
+                    correlated = std::clamp(correlated + perturbation, FloatT{-1}, FloatT{1});
+                }
+                output[index] = bit_width == 1 ? static_cast<FloatT>(index & 1U) : correlated;
+                break;
+            }
             case Distribution::QuantizationBoundary: {
                 const auto code_span   = static_cast<std::uint64_t>(signed_maximum(bit_width) - signed_minimum(bit_width) + 1);
                 const auto code        = signed_minimum(bit_width) + static_cast<std::int64_t>(random.next() % code_span);
@@ -143,6 +161,18 @@ bool fill_float_dataset(const std::span<FloatT> output, const unsigned bit_width
             }
             case Distribution::SaturationBoundary:
                 output[index] = (index % 2U == 0U) ? FloatT{2} : FloatT{-2};
+                break;
+            case Distribution::Exceptional:
+                switch (index % 8U) {
+                    case 0: output[index] = FloatT{0}; break;
+                    case 1: output[index] = std::copysign(FloatT{0}, FloatT{-1}); break;
+                    case 2: output[index] = std::numeric_limits<FloatT>::quiet_NaN(); break;
+                    case 3: output[index] = std::numeric_limits<FloatT>::infinity(); break;
+                    case 4: output[index] = -std::numeric_limits<FloatT>::infinity(); break;
+                    case 5: output[index] = std::numeric_limits<FloatT>::denorm_min(); break;
+                    case 6: output[index] = std::nextafter(FloatT{0.5}, FloatT{1}); break;
+                    default: output[index] = (index & 8U) == 0 ? FloatT{2} : FloatT{-2}; break;
+                }
                 break;
         }
     }
@@ -170,6 +200,9 @@ inline bool fill_raw_dataset(const std::span<std::uint32_t> output, const unsign
             case Distribution::Decreasing:
                 output[index] = mask - (static_cast<std::uint32_t>(index) & mask);
                 break;
+            case Distribution::Correlated:
+                output[index] = static_cast<std::uint32_t>((index * 17U + (random.next() & 7U)) & mask);
+                break;
             case Distribution::Normal: {
                 const auto centered  = static_cast<std::int64_t>(random.next() & 0xffffU) - 32768;
                 const auto magnitude = static_cast<std::uint64_t>(mask) / 4U;
@@ -180,6 +213,7 @@ inline bool fill_raw_dataset(const std::span<std::uint32_t> output, const unsign
             case Distribution::Uniform:
             case Distribution::QuantizationBoundary:
             case Distribution::SaturationBoundary:
+            case Distribution::Exceptional:
                 output[index] = static_cast<std::uint32_t>(random.next()) & mask;
                 break;
         }

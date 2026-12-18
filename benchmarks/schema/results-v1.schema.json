@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pc2.github.io/pernix/results-v1.schema.json",
+  "title": "PERNIX normalized Google Benchmark result envelope",
+  "type": "object",
+  "required": ["schema_version", "experiment", "environment", "benchmark_context", "benchmark_results", "validation"],
+  "properties": {
+    "schema_version": {"const": "pernix.benchmark-results/v1"},
+    "experiment": {"type": "object", "required": ["id", "configuration", "configuration_sha256", "command"]},
+    "environment": {"type": "object", "required": ["timestamp_utc", "source", "host", "build", "slurm"]},
+    "benchmark_context": {"type": "object"},
+    "benchmark_results": {"type": "object", "required": ["context", "benchmarks"]},
+    "validation": {"type": "object", "required": ["valid", "benchmark_count", "raw_measurement_count"]}
+  },
+  "additionalProperties": false
+}

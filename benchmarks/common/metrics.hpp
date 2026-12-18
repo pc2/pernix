@@ -25,19 +25,27 @@ inline void add_counters(benchmark::State& state, const validation::Workload& wo
     }
     state.counters["logical_GiB_per_second"] =
         Counter(static_cast<double>(workload.logical_bytes) / gibibyte, Counter::kIsIterationInvariantRate);
+    state.counters["uncompressed_GiB_per_second"] =
+        Counter(static_cast<double>(workload.logical_bytes) / gibibyte, Counter::kIsIterationInvariantRate);
+    state.counters["compressed_GiB_per_second"] =
+        Counter(static_cast<double>(workload.compressed_bytes) / gibibyte, Counter::kIsIterationInvariantRate);
     state.counters["input_GiB_per_second"] =
         Counter(static_cast<double>(workload.input_bytes) / gibibyte, Counter::kIsIterationInvariantRate);
     state.counters["output_GiB_per_second"] =
         Counter(static_cast<double>(workload.output_bytes) / gibibyte, Counter::kIsIterationInvariantRate);
     if (!chunked_stage) {
-        state.counters["compression_ratio"] = Counter(workload.compressed_bytes == 0
+        state.counters["actual_compression_ratio"] = Counter(workload.compressed_bytes == 0
                                                            ? 0.0
                                                            : static_cast<double>(workload.logical_bytes) /
                                                                  static_cast<double>(workload.compressed_bytes));
+        // Retained as a compatibility alias for existing result parsers.
+        state.counters["compression_ratio"] = state.counters["actual_compression_ratio"];
     }
     state.counters["values_per_iteration"]        = Counter(values);
     state.counters["blocks_per_iteration"]        = Counter(blocks);
     state.counters["logical_bytes_per_iteration"] = Counter(static_cast<double>(workload.logical_bytes));
+    state.counters["uncompressed_bytes_per_iteration"] = Counter(static_cast<double>(workload.logical_bytes));
+    state.counters["compressed_bytes_per_iteration"] = Counter(static_cast<double>(workload.compressed_bytes));
     state.counters["input_bytes_per_iteration"]   = Counter(static_cast<double>(workload.input_bytes));
     state.counters["output_bytes_per_iteration"]  = Counter(static_cast<double>(workload.output_bytes));
     state.counters["buffer_footprint_bytes"]      = Counter(static_cast<double>(workload.buffer_footprint_bytes));

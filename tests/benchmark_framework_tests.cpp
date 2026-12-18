@@ -315,12 +315,42 @@ TEST(BenchmarkFramework, DeterministicGeneratorsRepeatAcrossCalls) {
     ASSERT_TRUE(fill_float_dataset<float>(second, 12, 0x123456789abcdef0ULL, Distribution::Uniform));
     EXPECT_EQ(first, second);
 
+    std::array<float, 128> correlated_a{};
+    std::array<float, 128> correlated_b{};
+    ASSERT_TRUE(fill_float_dataset<float>(correlated_a, 12, 0x123456789abcdef0ULL, Distribution::Correlated));
+    ASSERT_TRUE(fill_float_dataset<float>(correlated_b, 12, 0x123456789abcdef0ULL, Distribution::Correlated));
+    EXPECT_EQ(correlated_a, correlated_b);
+    for (std::size_t i = 1; i < correlated_a.size(); ++i) {
+        EXPECT_LE(std::abs(correlated_a[i] - correlated_a[i - 1]), 0.010001F);
+    }
+
     std::array<std::uint32_t, 128> raw_first{};
     std::array<std::uint32_t, 128> raw_second{};
     ASSERT_TRUE(fill_raw_dataset(raw_first, 24, 42, Distribution::Uniform));
     ASSERT_TRUE(fill_raw_dataset(raw_second, 24, 42, Distribution::Uniform));
     EXPECT_EQ(raw_first, raw_second);
     EXPECT_TRUE(std::all_of(raw_first.begin(), raw_first.end(), [](const auto value) { return value <= 0x00ffffffU; }));
+}
+
+TEST(BenchmarkFramework, ExceptionalFloatDatasetsAreDeterministicAndCoverContracts) {
+    using namespace pernix::validation;
+    std::array<double, 16> values{};
+    ASSERT_TRUE(fill_float_dataset<double>(values, 12, 9, Distribution::Exceptional));
+    EXPECT_EQ(values[0], 0.0);
+    EXPECT_FALSE(std::signbit(values[0]));
+    EXPECT_EQ(values[1], 0.0);
+    EXPECT_TRUE(std::signbit(values[1]));
+    EXPECT_TRUE(std::isnan(values[2]));
+    EXPECT_EQ(values[3], std::numeric_limits<double>::infinity());
+    EXPECT_EQ(values[4], -std::numeric_limits<double>::infinity());
+    EXPECT_EQ(values[5], std::numeric_limits<double>::denorm_min());
+    EXPECT_EQ(values[6], std::nextafter(0.5, 1.0));
+    EXPECT_EQ(values[7], 2.0);
+    Distribution parsed{};
+    EXPECT_TRUE(parse_distribution("correlated", parsed));
+    EXPECT_EQ(parsed, Distribution::Correlated);
+    EXPECT_TRUE(parse_distribution("exceptional", parsed));
+    EXPECT_EQ(parsed, Distribution::Exceptional);
 }
 
 TEST(BenchmarkFramework, BitOracleMatchesGoldenPackingAndRoundTrips) {
@@ -577,7 +607,17 @@ TEST(BenchmarkFramework, CustomBenchmarkOptionsRejectInvalidValues) {
     verify_error("--pernix-blocks=96");
     verify_error("--pernix-sizes=0");
     verify_error("--pernix-threads=1,0");
+    verify_error("--pernix-cuda-device=-1");
     verify_error("--pernix-unknown=value");
+
+    int argc = 2;
+    char program[] = "pernix-bench";
+    char device[] = "--pernix-cuda-device=2";
+    char* argv[] = {program, device, nullptr};
+    Options options;
+    std::string error;
+    ASSERT_TRUE(parse_custom_options(argc, argv, options, error)) << error;
+    EXPECT_EQ(options.cuda_device_ordinal, 2);
 }
 
 TEST(BenchmarkFramework, StaticPartitionsCoverEachBlockExactlyOnce) {

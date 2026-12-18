@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "experiment_id": "cpu-scalar-smoke",
+  "description": "A short correctness-preflighted scalar compression smoke run.",
+  "benchmark_executable": "build-bench/benchmarks/pernix-bench",
+  "benchmark_filter": "cpu/scalar/compress/kernel/f32/.*bits:12/block:64/size:4096.*sequential",
+  "timing_boundary": "cpu_host_resident",
+  "pernix_options": {
+    "suite": "smoke",
+    "bits": [12],
+    "blocks": [64],
+    "sizes": [4096],
+    "distribution": "uniform",
+    "seed": "0x5045524e4958"
+  },
+  "google_benchmark": {"min_time": "0.001s", "min_warmup_time": 0.001, "repetitions": 1},
+  "required_case_patterns": ["cpu/scalar/compress/kernel/f32/.*bits:12/block:64/size:4096"]
+}

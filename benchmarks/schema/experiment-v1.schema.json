@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pc2.github.io/pernix/experiment-v1.schema.json",
+  "title": "PERNIX reproducible benchmark experiment",
+  "type": "object",
+  "required": ["schema_version", "experiment_id", "benchmark_executable", "benchmark_filter", "pernix_options", "google_benchmark", "timing_boundary"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "experiment_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "description": {"type": "string"},
+    "benchmark_executable": {"type": "string", "minLength": 1},
+    "benchmark_filter": {"type": "string", "minLength": 1},
+    "timing_boundary": {"enum": ["cpu_host_resident", "gpu_device_resident", "transfer_only", "gpu_host_to_host", "cold_start", "warm_reusable"]},
+    "comparison": {
+      "type": "object",
+      "properties": {
+        "group": {"type": "string"},
+        "key": {"type": "string"},
+        "role": {"enum": ["baseline", "candidate"]},
+        "compatibility": {
+          "type": "object",
+          "required": ["operation", "bits", "block_bytes", "value_type", "sign_mode", "dataset", "seed", "rounding", "workload_bytes"],
+          "properties": {
+            "operation": {"type": "string"}, "bits": {"type": ["integer", "string"]},
+            "block_bytes": {"type": ["integer", "string"]}, "value_type": {"type": "string"},
+            "sign_mode": {"type": "string"}, "dataset": {"type": "string"}, "seed": {"type": ["integer", "string"]},
+            "rounding": {"type": "string"}, "workload_bytes": {"type": ["integer", "string"]}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "scaling": {
+      "type": "object",
+      "required": ["group", "workers"],
+      "properties": {"group": {"type": "string"}, "workers": {"type": "integer", "minimum": 1}},
+      "additionalProperties": false
+    },
+    "pernix_options": {"type": "object", "additionalProperties": {"type": ["string", "integer", "number", "boolean", "array"]}},
+    "google_benchmark": {
+      "type": "object",
+      "required": ["min_time", "repetitions"],
+      "properties": {
+        "min_time": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(ns|us|ms|s)$"},
+        "min_warmup_time": {"type": "number", "exclusiveMinimum": 0},
+        "repetitions": {"type": "integer", "minimum": 1},
+        "aggregate_only": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "environment": {"type": "object", "additionalProperties": {"type": "string"}},
+    "expected_context": {"type": "object"},
+    "required_case_patterns": {"type": "array", "items": {"type": "string"}},
+    "forbidden_case_patterns": {"type": "array", "items": {"type": "string"}},
+    "output_directory": {"type": "string"}
+  },
+  "additionalProperties": false
+}

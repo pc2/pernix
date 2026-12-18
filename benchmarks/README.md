@@ -469,18 +469,19 @@ preflight checks remain responsible for oracle correctness before timed executio
 configuration's filter and case patterns identify the implementation actually timed; names are not rewritten to
 match a requested backend after fallback.
 
-For the validated P4000 environment, build and run inside the existing rootless CUDA 12.9.2 development image. The
-image used for the Goal 07a smoke run had immutable ID
-`sha256:461081f5c57665db7e3215471546dbb5cfc8fb7f3dbe6cbd66121961304bb30a`, derived from the
-`nvidia/cuda:12.9.2-devel-ubuntu24.04` toolkit base. Keep the result directory on the host cache mount:
+For physical P4000 runs, use the validated rootless CUDA 12.9.2 development environment derived from
+`nvidia/cuda:12.9.2-devel-ubuntu24.04`, targeting `sm_61`. Keep results on the host cache mount and record the actual
+immutable image identity for each run. For example, when the local development image is available:
 
 ```bash
+PERNIX_IMAGE=pernix-cuda-dev:12.9.2
+PERNIX_IMAGE_ID=$(docker image inspect --format='{{.Id}}' "$PERNIX_IMAGE")
 mkdir -p "$HOME/.cache/pernix/experiments" "$HOME/.cache/pernix/build/cuda-smoke"
 docker run --rm --gpus all \
-  -e PERNIX_CONTAINER_IMAGE=sha256:461081f5c57665db7e3215471546dbb5cfc8fb7f3dbe6cbd66121961304bb30a \
+  -e PERNIX_CONTAINER_IMAGE="$PERNIX_IMAGE_ID" \
   -v "$PWD:/workspace" \
   -v "$HOME/.cache/pernix:/pernix-cache" \
-  -w /workspace --entrypoint bash pernix-cuda-dev:12.9.2 -c '
+  -w /workspace --entrypoint bash "$PERNIX_IMAGE" -c '
     nvidia-smi -L &&
     meson setup /pernix-cache/build/cuda-smoke /workspace --buildtype=release \
       -Dcuda=enabled -Dpernix_cuda_architectures=61 -Dbenchmarks=enabled -Dtests=enabled \
@@ -493,7 +494,7 @@ docker run --rm --gpus all \
   '
 ```
 
-Use the base image and the same CUDA 12.9 toolchain for `sm_89` compilation on a compatible build host; native
+Use the CUDA 12.9 toolchain for `sm_89` compilation on a compatible build host; native
 execution must be performed on the matching GPU. Do not treat compile-only results as native measurements. The generic
 experiment runner also works with a site-provided image and records its identity through `PERNIX_CONTAINER_IMAGE`.
 
@@ -603,25 +604,10 @@ sbatch --partition="$PARTITION" --account="$ACCOUNT" \
 The script requires an actual Slurm allocation and affinity; it does not guess partitions, accounts, modules, or GPU
 types. Check local allocations and site policies before submitting any job.
 
-### Repository report and history maintenance
+### Result retention and comparisons
 
-Implementation and development reports belong in an external archive, not in the repository. The Goal 07a cleanup
-archived the tracked root `*_REPORT.txt` files under the operator's `$HOME/.cache/pernix/reports/modernization/` archive
-and removes them from the current development tree. User-facing instructions and API documentation remain in the
-README files. Generated benchmark JSON, logs, sanitizer output, profiler captures, PTX, CUBIN, SASS, and build products
-belong outside Git.
-
-Do not create further `modernization/*` milestone tags. Existing version and release tags must be retained. At the
-start of Goal 07a, local modernization tags covered goal-01 through goal-06c; remote modernization tags covered goal-01
-through goal-06b. During Goal 07a, the existing signed goal-06c tag was published alongside the accepted integration
-branch. No new milestone tag was created. Inventory live refs again before any future cleanup; the pre-Goal 07a tag
-inventory is preserved in the external validation report.
-
-The eventual removal of historical report blobs and modernization milestone tags is intentionally deferred. Only
-after a separate explicit acceptance: create and verify a fresh all-refs bundle; inventory every affected branch, tag,
-PR, and remote; make a fresh mirror clone; run a history rewrite there with the approved path and tag exclusions;
-verify all named reports are absent from every retained commit, preserve `main`, `cuda`, meaningful integration/feature
-branches and all version/release tags, run `git fsck --full`, and compare preserved source trees and signed release refs.
-Review the candidate rewritten refs and archive hash before any coordinated remote update. Do not rewrite or force-push
-published history as part of Goal 07a. The complete historical report-path inventory and tag-tip manifest are kept in
-the external `BENCHMARK_REPRODUCIBILITY_REPORT.txt`.
+Keep raw benchmark JSON, normalized result envelopes, command output, sanitizer logs, profiler captures, compiler
+dumps, and build products outside the source checkout. The experiment runner defaults to
+`$HOME/.cache/pernix/experiments/` and records the source revision, configuration, environment, actual implementation,
+and timing boundary. Preserve individual measurements and compare runs only when their numerical semantics, workload,
+and timing boundary match.

@@ -1364,10 +1364,10 @@ repetitions. Ratios below compare the left-hand latency to the right-hand latenc
 
 | Comparison | Median ratio | Width range / observations |
 | --- | ---: | --- |
-| Goal 06a raw pack / current raw pack | 1.08× | 0.97×–1.58×; 26 widths improved by more than 5% |
-| Goal 06a raw unpack / current raw unpack | 1.01× | 0.99×–1.10×; effectively unchanged overall |
-| Goal 06a staged f32 compression / current staged f32 compression | 1.06× | 0.92×–1.50×; one width regressed by more than 5% |
-| Goal 06a staged signed f32 decompression / current staged version | 1.00× | 0.99×–1.05×; effectively unchanged overall |
+| Earlier P4000 baseline raw pack / current raw pack | 1.08× | 0.97×–1.58×; 26 widths improved by more than 5% |
+| Earlier P4000 baseline raw unpack / current raw unpack | 1.01× | 0.99×–1.10×; effectively unchanged overall |
+| Earlier P4000 baseline staged f32 compression / current staged f32 compression | 1.06× | 0.92×–1.50×; one width regressed by more than 5% |
+| Earlier P4000 baseline staged signed f32 decompression / current staged version | 1.00× | 0.99×–1.05×; effectively unchanged overall |
 | Current staged / fused f32 compression | 1.27× | Fused was faster at all 32 widths |
 | Current staged / fused signed f32 decompression | 1.41× | Fused was faster at all 32 widths |
 
@@ -1453,8 +1453,9 @@ The following matched warm measurements use width 12, float32, fused strategy, 2
 repetitions on the Quadro P4000 (`sm_61`) attached to a Xeon W-2133 host. The 64-byte layout processes 86,016 values
 (344,064 input bytes and 131,072 compressed bytes); the 1,024-byte layout processes 1,396,736 values (5,586,944
 input bytes and 2,097,152 compressed bytes). Values are median completed host-operation times; they include the
-relevant host staging, transfers, kernels, and completion. They are not device-only kernel times. These Goal 06c
-measurements were collected on the working tree based on `6a0df0e`; the JSON records the dirty-tree state.
+relevant host staging, transfers, kernels, and completion. They are not device-only kernel times. These historical
+measurements are specific to the recorded P4000 host and experiment configuration; their run metadata preserves the
+source revision and working-tree state.
 
 | Layout and operation | CPU AVX2/BMI2 | CUDA pageable, 1 stream | CUDA pageable, 2 streams | CUDA pinned, 1 stream |
 | --- | ---: | ---: | ---: | ---: |
@@ -1485,13 +1486,13 @@ the CPU. The f64 two-stream pageable results were 6.625 ms/7.801 ms versus 11.50
 decompression remained slightly slower end-to-end. The two-stream f32 path also improved on the one-stream pageable
 path (6.264 ms/6.248 ms) and pinned f32 execution measured 2.934 ms/2.796 ms. The P4000, host, width, layout, and
 selected batching
-configuration bound these observations; they do not establish thresholds for other GPUs or workloads. Raw transfer,
-allocation, and end-to-end results for Goal 06c are retained in
-`$HOME/.cache/pernix/cuda-execution-integration/benchmarks/`.
+configuration bound these observations; they do not establish thresholds for other GPUs or workloads. New experiment
+results should be collected with the reproducible runner and stored outside the source checkout under
+`$HOME/.cache/pernix/experiments/`.
 
 The runnable [CUDA execution example](examples/cpp/cuda_execution.cpp) demonstrates device discovery, reusable
 buffers, explicit CPU and CUDA requests, exact serialized-byte comparison, blocking pageable host execution, and
 asynchronous pinned-host/device execution with explicit completion. Build it with CUDA enabled and run
-`pernix_example_cuda_execution` inside the validated development container. The host runtime's direct examples do not
-claim full ABI compatibility with earlier releases; the Goal 06c report records the exported-symbol comparison and
-its limits.
+`pernix_example_cuda_execution` inside the validated development container. The library provides C and Fortran
+compatibility interfaces. A comprehensive binary ABI guarantee for every earlier C++ interface has not been
+established.

@@ -598,8 +598,9 @@ belong outside Git.
 
 Do not create further `modernization/*` milestone tags. Existing version and release tags must be retained. At the
 start of Goal 07a, local modernization tags covered goal-01 through goal-06c; remote modernization tags covered goal-01
-through goal-06b. Inventory live refs again before any future cleanup. The signed goal-06c tag is local and is retained
-as historical evidence during this goal.
+through goal-06b. During Goal 07a, the existing signed goal-06c tag was published alongside the accepted integration
+branch. No new milestone tag was created. Inventory live refs again before any future cleanup; the pre-Goal 07a tag
+inventory is preserved in the external validation report.
 
 The eventual removal of historical report blobs and modernization milestone tags is intentionally deferred. Only
 after a separate explicit acceptance: create and verify a fresh all-refs bundle; inventory every affected branch, tag,

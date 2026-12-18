@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "experiment_id": "cuda-host-to-host-smoke",
-  "description": "Bounded pageable host-to-host CUDA pipeline smoke run with warm reusable resources.",
+  "description": "Bounded pageable host-to-host CUDA smoke using the supported 2,048-block width-12/64-byte layout (336 KiB of f32 input).",
   "benchmark_executable": "build-cuda/benchmarks/pernix-bench",
   "benchmark_filter": "cuda/end-to-end/(compress|decompress)/.*f32.*bits:12/block:64/size:.*pageable/warm/reusable/streams:1",
   "timing_boundary": "gpu_host_to_host",
@@ -9,7 +9,7 @@
     "suite": "smoke",
     "bits": [12],
     "blocks": [64],
-    "sizes": [4096],
+    "sizes": [344064],
     "cuda-device": 0,
     "distribution": "uniform",
     "seed": "0x5045524e4958"

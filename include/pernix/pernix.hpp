@@ -68,8 +68,7 @@ public:
     Dispatcher& operator=(const Dispatcher&) = delete;
 
     Dispatcher(Dispatcher&& other) noexcept
-        : backend_(std::exchange(other.backend_, Backend::Auto)), requested_(std::exchange(other.requested_, Backend::Auto)),
-          configured_(std::exchange(other.configured_, false))
+        : backend_(std::exchange(other.backend_, Backend::Auto)), configured_(std::exchange(other.configured_, false))
 #if defined(PERNIX_USE_COMPILED_LIB)
           ,
           handle_(std::exchange(other.handle_, nullptr))
@@ -83,7 +82,6 @@ public:
         }
         release();
         backend_    = std::exchange(other.backend_, Backend::Auto);
-        requested_  = std::exchange(other.requested_, Backend::Auto);
         configured_ = std::exchange(other.configured_, false);
 #if defined(PERNIX_USE_COMPILED_LIB)
         handle_ = std::exchange(other.handle_, nullptr);
@@ -95,7 +93,6 @@ public:
 
     static Status create(const Backend requested, Dispatcher& output) noexcept {
         Dispatcher configured;
-        configured.requested_ = requested;
 #if defined(PERNIX_USE_COMPILED_LIB)
         Status status = pernix_dispatcher_create(static_cast<pernix_backend>(requested), &configured.handle_);
         if (status != PERNIX_STATUS_OK) {
@@ -283,7 +280,6 @@ private:
     }
 
     Backend backend_ = Backend::Auto;
-    Backend requested_ = Backend::Auto;
     bool configured_ = false;
 #if defined(PERNIX_USE_COMPILED_LIB)
     pernix_dispatcher* handle_ = nullptr;

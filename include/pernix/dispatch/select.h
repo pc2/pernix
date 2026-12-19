@@ -4,32 +4,37 @@
 #include <pernix/backend.hpp>
 #include <pernix/dispatch/kernel.h>
 
-#if !defined(PERNIX_BUILD_X86_AVX2) && !defined(PERNIX_DISABLE_AVX2)
+#if !defined(PERNIX_USE_COMPILED_LIB) && !defined(PERNIX_BUILD_LIB) && !defined(PERNIX_BUILD_X86_AVX2) && \
+    !defined(PERNIX_DISABLE_AVX2)
 #if defined(PERNIX_USE_SIMDE) || defined(__AVX2__)
 #define PERNIX_BUILD_X86_AVX2 1
 #endif
 #endif
 
-#if !defined(PERNIX_BUILD_X86_BMI2) && !defined(PERNIX_DISABLE_BMI2)
+#if !defined(PERNIX_USE_COMPILED_LIB) && !defined(PERNIX_BUILD_LIB) && !defined(PERNIX_BUILD_X86_BMI2) && \
+    !defined(PERNIX_DISABLE_BMI2)
 #if defined(PERNIX_USE_SIMDE) || (defined(__AVX2__) && defined(__BMI2__))
 #define PERNIX_BUILD_X86_BMI2 1
 #endif
 #endif
 
-#if !defined(PERNIX_BUILD_X86_AVX512_VBMI) && !defined(PERNIX_DISABLE_AVX512)
+#if !defined(PERNIX_USE_COMPILED_LIB) && !defined(PERNIX_BUILD_LIB) && !defined(PERNIX_BUILD_X86_AVX512_VBMI) && \
+    !defined(PERNIX_DISABLE_AVX512)
 #if defined(PERNIX_USE_SIMDE) || \
     (defined(__AVX512F__) && defined(__AVX512DQ__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512VBMI__))
 #define PERNIX_BUILD_X86_AVX512_VBMI 1
 #endif
 #endif
 
-#if !defined(PERNIX_BUILD_ARM64_NEON) && !defined(PERNIX_DISABLE_ARM64_NEON)
+#if !defined(PERNIX_USE_COMPILED_LIB) && !defined(PERNIX_BUILD_LIB) && !defined(PERNIX_BUILD_ARM64_NEON) && \
+    !defined(PERNIX_DISABLE_ARM64_NEON)
 #if defined(__aarch64__) || defined(_M_ARM64) || defined(__ARM_NEON) || defined(__ARM_NEON__)
 #define PERNIX_BUILD_ARM64_NEON 1
 #endif
 #endif
 
-#if !defined(PERNIX_BUILD_ARM64_SVE2) && !defined(PERNIX_DISABLE_ARM64_SVE2)
+#if !defined(PERNIX_USE_COMPILED_LIB) && !defined(PERNIX_BUILD_LIB) && !defined(PERNIX_BUILD_ARM64_SVE2) && \
+    !defined(PERNIX_DISABLE_ARM64_SVE2)
 #if defined(__ARM_FEATURE_SVE2) || defined(PERNIX_USE_SIMDE)
 #define PERNIX_BUILD_ARM64_SVE2 1
 #endif

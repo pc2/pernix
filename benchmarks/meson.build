@@ -83,7 +83,9 @@ benchmark_exe = executable(
     'unpack_runner.cpp',
   ) + (cuda_enabled ? files('cuda_bench.cpp') : []),
   benchmark_build_config_header,
-  include_directories: include_directories('.', meson.current_build_dir()),
+  # A relative include directory adds both this source directory and its
+  # corresponding build directory, including the generated config header.
+  include_directories: include_directories('.'),
   dependencies: [pernix_dep, validation_dep, benchmark_dep] + (cuda_enabled ? [pernix_cuda_dep] : []),
   cpp_args: benchmark_cpp_args + (cuda_enabled ? ['-DPERNIX_BENCHMARK_CUDA=1'] : []),
   install: false,

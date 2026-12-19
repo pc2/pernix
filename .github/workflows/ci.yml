@@ -59,7 +59,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ clang
+          sudo apt-get install -y meson ninja-build libgtest-dev libomp-dev ccache gcc g++ clang
 
       - name: Cache ccache
         uses: actions/cache@v6

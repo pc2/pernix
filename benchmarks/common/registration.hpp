@@ -587,10 +587,52 @@ inline void register_stage_benchmarks(RegistryReport& report, const Options& opt
     const auto* scalar_backend = validation::find_backend(pernix::Backend::Fallback);
     if (scalar_backend == nullptr) return;
     const auto features = pernix::internal::get_cached_cpu_features();
+    const auto* scalar_stages = find_stage_backend(StageBackend::Scalar);
     const auto float_types = options.both_float_types
                                  ? std::array{validation::ValueType::Float32, validation::ValueType::Float64}
                                  : std::array{validation::ValueType::Float32, validation::ValueType::Float32};
     const std::size_t type_count = options.both_float_types ? 2U : 1U;
+
+    if (scalar_stages != nullptr && scalar_stages->capabilities.common.compiled) {
+        for (const auto bits : options.bit_widths) {
+            for (std::size_t type_index = 0; type_index < type_count; ++type_index) {
+                const auto value_type = float_types[type_index];
+                if (value_type == validation::ValueType::Float32) {
+                    register_stage_operation_config<float>(report, options, *scalar_backend, *scalar_stages,
+                        validation::Operation::Quantize, value_type, validation::SignMode::NotApplicable,
+                        StageQuantization, static_cast<u8>(StageFloat32 | StageSignedI32), bits, 64);
+                    for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                        register_stage_operation_config<float>(report, options, *scalar_backend, *scalar_stages,
+                            validation::Operation::Dequantize, value_type, sign_mode, StageDequantization,
+                            static_cast<u8>(StageFloat32 | (sign_mode == validation::SignMode::Signed ? StageSignedI32 : StageRawU32)),
+                            bits, 64);
+                } else {
+                    register_stage_operation_config<double>(report, options, *scalar_backend, *scalar_stages,
+                        validation::Operation::Quantize, value_type, validation::SignMode::NotApplicable,
+                        StageQuantization, static_cast<u8>(StageFloat64 | StageSignedI32), bits, 64);
+                    for (const auto sign_mode : {validation::SignMode::Signed, validation::SignMode::Unsigned})
+                        register_stage_operation_config<double>(report, options, *scalar_backend, *scalar_stages,
+                            validation::Operation::Dequantize, value_type, sign_mode, StageDequantization,
+                            static_cast<u8>(StageFloat64 | (sign_mode == validation::SignMode::Signed ? StageSignedI32 : StageRawU32)),
+                            bits, 64);
+                }
+            }
+            for (const auto block_bytes : options.block_sizes) {
+                register_stage_operation_config<pernix::detail::SignedQuantizedValue>(report, options, *scalar_backend,
+                    *scalar_stages, validation::Operation::Pack, validation::ValueType::Signed32,
+                    validation::SignMode::NotApplicable, StagePacking,
+                    static_cast<u8>(StageSignedI32 | StagePackedBytes), bits, block_bytes);
+                register_stage_operation_config<pernix::detail::RawPackedValue>(report, options, *scalar_backend,
+                    *scalar_stages, validation::Operation::Pack, validation::ValueType::Raw32,
+                    validation::SignMode::NotApplicable, StagePacking,
+                    static_cast<u8>(StageRawU32 | StagePackedBytes), bits, block_bytes);
+                register_stage_operation_config<pernix::detail::RawPackedValue>(report, options, *scalar_backend,
+                    *scalar_stages, validation::Operation::Unpack, validation::ValueType::Raw32,
+                    validation::SignMode::NotApplicable, StageUnpacking,
+                    static_cast<u8>(StageRawU32 | StagePackedBytes), bits, block_bytes);
+            }
+        }
+    }
 
     for (const auto& fusion : registered_fusion_backends()) {
         const auto backend = fusion.backend;

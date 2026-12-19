@@ -149,7 +149,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y meson ninja-build g++-aarch64-linux-gnu gfortran-aarch64-linux-gnu \
-            binutils-aarch64-linux-gnu qemu-user clang
+            binutils-aarch64-linux-gnu qemu-user clang ripgrep
 
       - name: Run baseline NEON and SVE tooling probes
         run: scripts/run-aarch64-probes.sh
@@ -446,7 +446,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libgtest-dev ccache gcc g++ clang
+          sudo apt-get install -y meson ninja-build libgtest-dev libomp-dev ccache gcc g++ clang
 
       - name: Configure AVX-512VBMI packing stages
         env:

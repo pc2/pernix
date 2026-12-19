@@ -10,8 +10,8 @@ int main() {
     constexpr std::size_t kBlockBytes = 64;
     using Layout = pernix::detail::BlockLayout<kBits, kBlockBytes>;
     if (!pernix::detail::backend_implementation<pernix::backend::SVE2>::available()) {
-        std::cerr << "baseline SVE2 is unavailable\n";
-        return 2;
+        std::cout << "SVE2 stages are unavailable on this CPU; example skipped\n";
+        return 0;
     }
 
     std::vector<std::uint32_t> raw(Layout::values);

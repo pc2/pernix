@@ -22,7 +22,8 @@ void run_pack(benchmark::State& state, const BenchmarkCase benchmark_case) {
     static_assert(std::is_same_v<IntegerT, detail::SignedQuantizedValue> || std::is_same_v<IntegerT, detail::RawPackedValue>);
     const auto workload = case_workload<IntegerT>(benchmark_case);
     const stage_support::PackStages<IntegerT>* stages = nullptr;
-    if (benchmark_case.stage_backend == nullptr) {
+    if (benchmark_case.stage_backend == nullptr ||
+        benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::Scalar) {
         stages = stage_support::select_pack<backend::Scalar, IntegerT>(benchmark_case.bit_width, benchmark_case.block_bytes);
     } else {
         using StageBackend = pernix::internal::dispatch_registry::StageBackend;

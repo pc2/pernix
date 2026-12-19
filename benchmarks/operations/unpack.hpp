@@ -19,7 +19,8 @@ namespace pernix::benchmarks {
 inline void run_unpack(benchmark::State& state, const BenchmarkCase benchmark_case) {
     const auto workload = case_workload<detail::RawPackedValue>(benchmark_case);
     const stage_support::UnpackStages* stages = nullptr;
-    if (benchmark_case.stage_backend == nullptr) {
+    if (benchmark_case.stage_backend == nullptr ||
+        benchmark_case.stage_backend->backend == pernix::internal::dispatch_registry::StageBackend::Scalar) {
         stages = stage_support::select_unpack<backend::Scalar>(benchmark_case.bit_width, benchmark_case.block_bytes);
     } else {
         using StageBackend = pernix::internal::dispatch_registry::StageBackend;

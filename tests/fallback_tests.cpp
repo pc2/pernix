@@ -68,16 +68,16 @@ void expect_backend_compress_blocks_matches_scalar(FixtureT& fixture, CompressFn
 
     const ScaleType scale_inv = ScaleType{1} / fixture.testSet.getScales()[0];
     std::vector<u8> scalar_output(compressed_bytes);
-    std::vector<u8> stdpar_output(compressed_bytes);
+    std::vector<u8> backend_output(compressed_bytes);
 
     auto status = compress_fn(PERNIX_BACKEND_FALLBACK, FixtureT::BitWidth, FixtureT::BlockSize, input.data(), scale_inv,
                               scalar_output.data(), blocks);
     ASSERT_EQ(status, PERNIX_STATUS_OK);
 
-    status = compress_fn(backend, FixtureT::BitWidth, FixtureT::BlockSize, input.data(), scale_inv, stdpar_output.data(), blocks);
+    status = compress_fn(backend, FixtureT::BitWidth, FixtureT::BlockSize, input.data(), scale_inv, backend_output.data(), blocks);
     ASSERT_EQ(status, PERNIX_STATUS_OK);
 
-    EXPECT_EQ(stdpar_output, scalar_output);
+    EXPECT_EQ(backend_output, scalar_output);
 }
 
 template <typename FixtureT, typename DecompressFn>
@@ -96,18 +96,18 @@ void expect_backend_decompress_blocks_matches_scalar(FixtureT& fixture, Decompre
     }
 
     std::vector<ValueType> scalar_output(total_elements);
-    std::vector<ValueType> stdpar_output(total_elements);
+    std::vector<ValueType> backend_output(total_elements);
     const auto scale = fixture.testSet.getScales()[0];
 
     auto status = decompress_fn(PERNIX_BACKEND_FALLBACK, FixtureT::BitWidth, FixtureT::BlockSize, compressed.data(), scale,
                                 scalar_output.data(), blocks, sign_values);
     ASSERT_EQ(status, PERNIX_STATUS_OK);
 
-    status = decompress_fn(backend, FixtureT::BitWidth, FixtureT::BlockSize, compressed.data(), scale, stdpar_output.data(), blocks,
+    status = decompress_fn(backend, FixtureT::BitWidth, FixtureT::BlockSize, compressed.data(), scale, backend_output.data(), blocks,
                            sign_values);
     ASSERT_EQ(status, PERNIX_STATUS_OK);
 
-    EXPECT_EQ(stdpar_output, scalar_output);
+    EXPECT_EQ(backend_output, scalar_output);
 }
 }  // namespace
 
@@ -187,39 +187,6 @@ TYPED_TEST(DecompressionTest64, FallbackDecompressBlock) {
     }
 }
 
-#if defined(PERNIX_BUILD_FALLBACK_STDPAR)
-TYPED_TEST(CompressionTest, FallbackStdparCompressBlock) {
-    expect_backend_compressed_block_matches_reference(*this, PERNIX_BACKEND_FALLBACK_STDPAR, &pernix_test::test_pernix_compress_block_f32);
-}
-
-TYPED_TEST(CompressionTest64, FallbackStdparCompressBlock) {
-    expect_backend_compressed_block_matches_reference(*this, PERNIX_BACKEND_FALLBACK_STDPAR, &pernix_test::test_pernix_compress_block_f64);
-}
-
-TYPED_TEST(DecompressionTest, FallbackStdparDecompressBlock) {
-    expect_backend_decompressed_block_matches_source(*this, PERNIX_BACKEND_FALLBACK_STDPAR, &pernix_test::test_pernix_decompress_block_f32);
-}
-
-TYPED_TEST(DecompressionTest64, FallbackStdparDecompressBlock) {
-    expect_backend_decompressed_block_matches_source(*this, PERNIX_BACKEND_FALLBACK_STDPAR, &pernix_test::test_pernix_decompress_block_f64);
-}
-
-TYPED_TEST(CompressionTest, FallbackStdparCompressBlocksMatchesScalar) {
-    expect_backend_compress_blocks_matches_scalar(*this, &pernix_test::test_pernix_compress_blocks_f32, PERNIX_BACKEND_FALLBACK_STDPAR);
-}
-
-TYPED_TEST(CompressionTest64, FallbackStdparCompressBlocksMatchesScalar) {
-    expect_backend_compress_blocks_matches_scalar(*this, &pernix_test::test_pernix_compress_blocks_f64, PERNIX_BACKEND_FALLBACK_STDPAR);
-}
-
-TYPED_TEST(DecompressionTest, FallbackStdparDecompressBlocksMatchesScalar) {
-    expect_backend_decompress_blocks_matches_scalar(*this, &pernix_test::test_pernix_decompress_blocks_f32, PERNIX_BACKEND_FALLBACK_STDPAR);
-}
-
-TYPED_TEST(DecompressionTest64, FallbackStdparDecompressBlocksMatchesScalar) {
-    expect_backend_decompress_blocks_matches_scalar(*this, &pernix_test::test_pernix_decompress_blocks_f64, PERNIX_BACKEND_FALLBACK_STDPAR);
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // Multi-block roundtrip via compress_blocks / decompress_blocks (fallback)
@@ -295,75 +262,6 @@ TYPED_TEST(CompressionTest64, FallbackCompressBlocksRoundtrip) {
     }
 }
 
-#if defined(PERNIX_BUILD_FALLBACK_STDPAR)
-TYPED_TEST(CompressionTest, FallbackStdparCompressBlocksRoundtrip) {
-    const u32 nb    = this->testSet.numberOfBlocks;
-    const u32 epb   = this->testSet.elementsPerBlock;
-    const u32 total = nb * epb;
-
-    std::vector<f32> flat(total);
-    for (u32 b = 0; b < nb; ++b) {
-        std::copy_n(this->testSet.getDecompressedData()[b].data(), epb, flat.data() + b * epb);
-    }
-
-    float max_abs = 0.0f;
-    for (u32 i = 0; i < total; ++i) {
-        max_abs = std::max(max_abs, std::abs(flat[i]));
-    }
-    const float q         = static_cast<float>(decltype(this->testSet)::quantization_levels);
-    const float scale     = (max_abs > 0.0f && q > 0.0f) ? (max_abs / q) : std::numeric_limits<f32>::epsilon();
-    const float scale_inv = 1.0f / scale;
-
-    std::vector<u8> compressed(nb * TestFixture::BlockSize);
-    auto status = pernix_test::test_pernix_compress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth,
-                                                               TestFixture::BlockSize, flat.data(), scale_inv, compressed.data(), nb);
-    ASSERT_EQ(status, PERNIX_STATUS_OK);
-
-    std::vector<f32> restored(total);
-    status = pernix_test::test_pernix_decompress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth, TestFixture::BlockSize,
-                                                            compressed.data(), scale, restored.data(), nb, true);
-    ASSERT_EQ(status, PERNIX_STATUS_OK);
-
-    const float tol = (std::abs(scale) * 0.5f) + (std::numeric_limits<f32>::epsilon() * 16.0f);
-    for (u32 i = 0; i < total; ++i) {
-        EXPECT_NEAR(restored[i], flat[i], tol);
-    }
-}
-
-TYPED_TEST(CompressionTest64, FallbackStdparCompressBlocksRoundtrip) {
-    const u32 nb    = this->testSet.numberOfBlocks;
-    const u32 epb   = this->testSet.elementsPerBlock;
-    const u32 total = nb * epb;
-
-    std::vector<f64> flat(total);
-    for (u32 b = 0; b < nb; ++b) {
-        std::copy_n(this->testSet.getDecompressedData()[b].data(), epb, flat.data() + b * epb);
-    }
-
-    double max_abs = 0.0;
-    for (u32 i = 0; i < total; ++i) {
-        max_abs = std::max(max_abs, std::abs(flat[i]));
-    }
-    const double q         = static_cast<double>(decltype(this->testSet)::quantization_levels);
-    const double scale     = (max_abs > 0.0 && q > 0.0) ? (max_abs / q) : std::numeric_limits<f64>::epsilon();
-    const double scale_inv = 1.0 / scale;
-
-    std::vector<u8> compressed(nb * TestFixture::BlockSize);
-    auto status = pernix_test::test_pernix_compress_blocks_f64(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth,
-                                                               TestFixture::BlockSize, flat.data(), scale_inv, compressed.data(), nb);
-    ASSERT_EQ(status, PERNIX_STATUS_OK);
-
-    std::vector<f64> restored(total);
-    status = pernix_test::test_pernix_decompress_blocks_f64(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth, TestFixture::BlockSize,
-                                                            compressed.data(), scale, restored.data(), nb, true);
-    ASSERT_EQ(status, PERNIX_STATUS_OK);
-
-    const double tol = (std::abs(scale) * 0.5) + (std::numeric_limits<f64>::epsilon() * 16.0);
-    for (u32 i = 0; i < total; ++i) {
-        EXPECT_NEAR(restored[i], flat[i], tol);
-    }
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // blocks API with a single block should match the block API exactly
@@ -410,48 +308,6 @@ TYPED_TEST(DecompressionTest, SingleBlockDecompressBlocksMatchesBlock) {
     }
 }
 
-#if defined(PERNIX_BUILD_FALLBACK_STDPAR)
-TYPED_TEST(CompressionTest, SingleBlockStdparCompressBlocksMatchesBlock) {
-    const auto& src       = this->testSet.getDecompressedData()[0];
-    const float scale_inv = 1.0f / this->testSet.getScales()[0];
-
-    std::vector<u8> block_out(TestFixture::BlockSize);
-    std::vector<u8> blocks_out(TestFixture::BlockSize);
-
-    auto s1 = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth, TestFixture::BlockSize,
-                                                          src.data(), scale_inv, block_out.data());
-    ASSERT_EQ(s1, PERNIX_STATUS_OK);
-
-    auto s2 = pernix_test::test_pernix_compress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth, TestFixture::BlockSize,
-                                                           src.data(), scale_inv, blocks_out.data(), 1);
-    ASSERT_EQ(s2, PERNIX_STATUS_OK);
-
-    for (u32 i = 0; i < TestFixture::BlockSize; ++i) {
-        EXPECT_EQ(block_out[i], blocks_out[i]) << "byte " << i;
-    }
-}
-
-TYPED_TEST(DecompressionTest, SingleBlockStdparDecompressBlocksMatchesBlock) {
-    const auto& compressed = this->testSet.getCompressedData()[0];
-    const float scale      = this->testSet.getScales()[0];
-    const u32 epb          = this->testSet.elementsPerBlock;
-
-    std::vector<f32> block_out(epb);
-    std::vector<f32> blocks_out(epb);
-
-    auto s1 = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth, TestFixture::BlockSize,
-                                                            compressed.data(), scale, block_out.data(), true);
-    ASSERT_EQ(s1, PERNIX_STATUS_OK);
-
-    auto s2 = pernix_test::test_pernix_decompress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, TestFixture::BitWidth, TestFixture::BlockSize,
-                                                             compressed.data(), scale, blocks_out.data(), 1, true);
-    ASSERT_EQ(s2, PERNIX_STATUS_OK);
-
-    for (u32 i = 0; i < epb; ++i) {
-        EXPECT_FLOAT_EQ(block_out[i], blocks_out[i]) << "element " << i;
-    }
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // Edge-case behavioural tests (fallback, block_size=64)
@@ -620,295 +476,6 @@ TEST(FallbackEdgeTest, ScaleHelpersValidateInputs) {
     EXPECT_EQ(pernix_decompression_scale_f64(1.0, 16, nullptr), PERNIX_STATUS_INVALID_ARGUMENT);
 }
 
-#if defined(PERNIX_BUILD_FALLBACK_STDPAR)
-TEST(FallbackStdparEdgeTest, SignExtensionIsWellDefinedForNegativeValues) {
-    constexpr u32 BS = 64;
-    const std::array<u8, BS> input{0x08};
-
-    std::array<f32, (BS * 8) / 4> scalar_output{};
-    std::array<f32, (BS * 8) / 4> output{};
-    auto st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK, 4, BS, input.data(), 1.0f, scalar_output.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, 4, BS, input.data(), 1.0f, output.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-    EXPECT_EQ(output, scalar_output);
-    EXPECT_EQ(output[0], -8.0f);
-}
-
-TEST(FallbackStdparEdgeTest, ClearsUnusedPaddingBytes) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 24;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f32, EPB> input{};
-    std::array<u8, BS> output{};
-    output.fill(0xA5);
-
-    const auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0f, output.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-    EXPECT_EQ(output[BS - 1], 0);
-}
-
-TEST(FallbackStdparEdgeTest, ClampsNonFiniteAndOutOfRangeBeforeNarrowing) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 4;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f32, EPB> input{};
-    input[0] = std::numeric_limits<f32>::infinity();
-    input[1] = -std::numeric_limits<f32>::infinity();
-    input[2] = std::numeric_limits<f32>::quiet_NaN();
-
-    std::array<u8, BS> scalar_compressed{};
-    std::array<u8, BS> stdpar_compressed{};
-    std::array<f32, EPB> scalar_restored{};
-    std::array<f32, EPB> stdpar_restored{};
-
-    auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, input.data(), 1.0f, scalar_compressed.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0f, stdpar_compressed.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, scalar_compressed.data(), 1.0f,
-                                                       scalar_restored.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, stdpar_compressed.data(), 1.0f,
-                                                       stdpar_restored.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    EXPECT_EQ(stdpar_compressed, scalar_compressed);
-    EXPECT_EQ(stdpar_restored, scalar_restored);
-    EXPECT_EQ(stdpar_restored[0], 7.0f);
-    EXPECT_EQ(stdpar_restored[1], -8.0f);
-    EXPECT_EQ(stdpar_restored[2], 0.0f);
-}
-
-TEST(FallbackStdparEdgeTest, SignValuesFalseMatchesScalar) {
-    constexpr u32 BS = 64;
-    const std::array<u8, BS> input{0x0F};
-
-    std::array<f32, (BS * 8) / 4> scalar_output{};
-    std::array<f32, (BS * 8) / 4> stdpar_output{};
-
-    auto st =
-        pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK, 4, BS, input.data(), 1.0f, scalar_output.data(), false);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, 4, BS, input.data(), 1.0f, stdpar_output.data(),
-                                                       false);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    EXPECT_EQ(stdpar_output, scalar_output);
-    EXPECT_EQ(stdpar_output[0], 15.0f);
-}
-
-TEST(FallbackStdparEdgeTest, RoundingAndClampingMatchScalar) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 4;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f32, EPB> input{};
-    input[0] = 0.49f;
-    input[1] = 0.50f;
-    input[2] = 1.49f;
-    input[3] = 1.50f;
-    input[4] = 7.49f;
-    input[5] = 7.50f;
-    input[6] = -7.49f;
-    input[7] = -7.50f;
-    input[8] = 99.0f;
-    input[9] = -99.0f;
-
-    std::array<u8, BS> scalar_compressed{};
-    std::array<u8, BS> stdpar_compressed{};
-    std::array<f32, EPB> scalar_restored{};
-    std::array<f32, EPB> stdpar_restored{};
-
-    auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, input.data(), 1.0f, scalar_compressed.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0f, stdpar_compressed.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, scalar_compressed.data(), 1.0f,
-                                                       scalar_restored.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, stdpar_compressed.data(), 1.0f,
-                                                       stdpar_restored.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    EXPECT_EQ(stdpar_compressed, scalar_compressed);
-    EXPECT_EQ(stdpar_restored, scalar_restored);
-}
-
-TEST(FallbackStdparEdgeTest, RepeatedExecutionIsDeterministic) {
-    constexpr u32 BS     = 64;
-    constexpr u32 BW     = 12;
-    constexpr u32 blocks = 3;
-    constexpr u32 EPB    = (BS * 8) / BW;
-
-    std::array<f32, blocks * EPB> input{};
-    for (u32 i = 0; i < input.size(); ++i) {
-        input[i] = static_cast<f32>((static_cast<i32>(i % 23U) - 11) * 0.25f);
-    }
-
-    std::array<u8, BS * blocks> first_compressed{};
-    std::array<u8, BS * blocks> second_compressed{};
-    std::array<f32, blocks * EPB> first_restored{};
-    std::array<f32, blocks * EPB> second_restored{};
-
-    auto st = pernix_test::test_pernix_compress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 4.0f,
-                                                           first_compressed.data(), blocks);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 4.0f, second_compressed.data(),
-                                                      blocks);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, first_compressed.data(), 0.25f,
-                                                        first_restored.data(), blocks, true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, second_compressed.data(), 0.25f,
-                                                        second_restored.data(), blocks, true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    EXPECT_EQ(second_compressed, first_compressed);
-    EXPECT_EQ(second_restored, first_restored);
-}
-
-TEST(FallbackStdparEdgeTest, TailWidthCompressMatchesScalarF32) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 24;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f32, EPB> input{};
-    for (u32 i = 0; i < EPB; ++i) {
-        input[i] = static_cast<f32>(static_cast<i32>(i) - 10);
-    }
-
-    std::array<u8, BS> scalar_block{};
-    std::array<u8, BS> stdpar_block{};
-    std::array<u8, BS> stdpar_blocks{};
-
-    auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, input.data(), 1.0f, scalar_block.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0f, stdpar_block.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0f, stdpar_blocks.data(), 1);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    for (u32 i = 0; i < BS; ++i) {
-        EXPECT_EQ(stdpar_block[i], scalar_block[i]) << "block byte " << i;
-        EXPECT_EQ(stdpar_blocks[i], scalar_block[i]) << "blocks byte " << i;
-    }
-}
-
-TEST(FallbackStdparEdgeTest, TailWidthCompressMatchesScalarF64) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 24;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f64, EPB> input{};
-    for (u32 i = 0; i < EPB; ++i) {
-        input[i] = static_cast<f64>((static_cast<i32>(i) - 10) * 2);
-    }
-
-    std::array<u8, BS> scalar_block{};
-    std::array<u8, BS> stdpar_block{};
-    std::array<u8, BS> stdpar_blocks{};
-
-    auto st = pernix_test::test_pernix_compress_block_f64(PERNIX_BACKEND_FALLBACK, BW, BS, input.data(), 1.0, scalar_block.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_block_f64(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0, stdpar_block.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_compress_blocks_f64(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, input.data(), 1.0, stdpar_blocks.data(), 1);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    for (u32 i = 0; i < BS; ++i) {
-        EXPECT_EQ(stdpar_block[i], scalar_block[i]) << "block byte " << i;
-        EXPECT_EQ(stdpar_blocks[i], scalar_block[i]) << "blocks byte " << i;
-    }
-}
-
-TEST(FallbackStdparEdgeTest, TailWidthDecompressMatchesScalarF32) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 24;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f32, EPB> input{};
-    for (u32 i = 0; i < EPB; ++i) {
-        input[i] = static_cast<f32>(static_cast<i32>(i) - 10);
-    }
-
-    std::array<u8, BS> compressed{};
-    std::array<f32, EPB> scalar_block{};
-    std::array<f32, EPB> stdpar_block{};
-    std::array<f32, EPB> stdpar_blocks{};
-
-    auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, input.data(), 1.0f, compressed.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK, BW, BS, compressed.data(), 1.0f, scalar_block.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, compressed.data(), 1.0f, stdpar_block.data(),
-                                                       true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_blocks_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, compressed.data(), 1.0f,
-                                                        stdpar_blocks.data(), 1, true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    for (u32 i = 0; i < EPB; ++i) {
-        EXPECT_FLOAT_EQ(stdpar_block[i], scalar_block[i]) << "block element " << i;
-        EXPECT_FLOAT_EQ(stdpar_blocks[i], scalar_block[i]) << "blocks element " << i;
-    }
-}
-
-TEST(FallbackStdparEdgeTest, TailWidthDecompressMatchesScalarF64) {
-    constexpr u32 BS  = 64;
-    constexpr u32 BW  = 24;
-    constexpr u32 EPB = (BS * 8) / BW;
-
-    std::array<f64, EPB> input{};
-    for (u32 i = 0; i < EPB; ++i) {
-        input[i] = static_cast<f64>((static_cast<i32>(i) - 10) * 2);
-    }
-
-    std::array<u8, BS> compressed{};
-    std::array<f64, EPB> scalar_block{};
-    std::array<f64, EPB> stdpar_block{};
-    std::array<f64, EPB> stdpar_blocks{};
-
-    auto st = pernix_test::test_pernix_compress_block_f64(PERNIX_BACKEND_FALLBACK, BW, BS, input.data(), 1.0, compressed.data());
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f64(PERNIX_BACKEND_FALLBACK, BW, BS, compressed.data(), 1.0, scalar_block.data(), true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_block_f64(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, compressed.data(), 1.0, stdpar_block.data(),
-                                                       true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    st = pernix_test::test_pernix_decompress_blocks_f64(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, compressed.data(), 1.0,
-                                                        stdpar_blocks.data(), 1, true);
-    ASSERT_EQ(st, PERNIX_STATUS_OK);
-
-    for (u32 i = 0; i < EPB; ++i) {
-        EXPECT_DOUBLE_EQ(stdpar_block[i], scalar_block[i]) << "block element " << i;
-        EXPECT_DOUBLE_EQ(stdpar_blocks[i], scalar_block[i]) << "blocks element " << i;
-    }
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // Error-code contract tests
@@ -953,22 +520,6 @@ TEST(ErrorCodeTest, NullPointerReturnsError) {
 
     st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK, 8, 64, src, 1.0f, nullptr);
     EXPECT_EQ(st, PERNIX_STATUS_INVALID_ARGUMENT);
-}
-
-TEST(ErrorCodeTest, FallbackStdparAvailabilityMatchesBuildConfiguration) {
-    constexpr u32 BS = 64;
-    constexpr u8 BW  = 8;
-
-    f32 src[(BS * 8U) / BW] = {};
-    u8 dst[BS]              = {};
-
-#if defined(PERNIX_BUILD_FALLBACK_STDPAR)
-    const auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, src, 1.0f, dst);
-    EXPECT_EQ(st, PERNIX_STATUS_OK);
-#else
-    const auto st = pernix_test::test_pernix_compress_block_f32(PERNIX_BACKEND_FALLBACK_STDPAR, BW, BS, src, 1.0f, dst);
-    EXPECT_EQ(st, PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION);
-#endif
 }
 
 TEST(ErrorCodeTest, ExplicitUnavailableBackendReturnsError) {

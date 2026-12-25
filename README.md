@@ -833,7 +833,7 @@ consumer uses `pernix-header-only.pc`. Explicit OpenMP header-only consumption u
 defines `PERNIX_HEADER_ONLY_OPENMP` and supplies the compiler and linker OpenMP flags. The additive C batch functions
 `pernix_compress_blocks_f32_ex`, `pernix_compress_blocks_f64_ex`, and corresponding decompression functions accept a
 size-versioned `pernix_execution_options` and optional `pernix_execution_report`; the original C and Fortran calls remain
-sequential. The legacy stdpar backend remains available as a compatibility wrapper around shared scalar helpers.
+sequential.
 
 For example, after creating a C dispatcher, a batch can request forced OpenMP as follows:
 
@@ -910,7 +910,6 @@ Current backend enum values:
 * `PERNIX_BACKEND_X86_AVX512_VBMI`
 * `PERNIX_BACKEND_ARM64_NEON`
 * `PERNIX_BACKEND_ARM64_SVE`
-* `PERNIX_BACKEND_FALLBACK_STDPAR`
 
 `Dispatcher::create(Backend::Auto, ...)` resolves to the canonical Scalar complete codec and holds that selection for its
 lifetime. One-shot API calls resolve their request for each operation. If an explicitly selected backend has no kernel for
@@ -919,13 +918,7 @@ NEON, SVE, and SVE2 stages plus modern fused pipelines; legacy ARM complete code
 capabilities.
 
 x86 SIMD kernels are compiled with per-source ISA flags when enabled. Generic dispatch and fallback code are built for
-the baseline target. The stdpar fallback is
-disabled by default. `-Dstdpar=enabled` exposes its legacy dispatch backend in the header-only target; the compiled
-library currently retains the public enum but does not register that backend. Its 8-value grouped implementation uses
-sequential `std::for_each_n` by default. Defining
-`PERNIX_STDPAR_USE_PARALLEL_POLICY` opts into `std::execution::par_unseq` when the selected standard library provides
-that execution policy; Meson does not set this macro. This legacy backend is separate from the explicit sequential and
-OpenMP execution policies documented above.
+the baseline target.
 
 The independent BMI2 and AVX2 stages are listed in the C++ stage registry, not as `pernix_backend` values. BMI2
 packing requires BMI2 alone; AVX2 stages require AVX2 and OS XMM/YMM state support, without BMI2. The older
@@ -1252,7 +1245,6 @@ functional and instruction-level validation only; its timing is not representati
   Retained legacy complete codecs have not all been proven equivalent for exceptional values and are therefore excluded
   from automatic complete-codec selection.
 * Scale must be positive and finite.
-* `PERNIX_BACKEND_FALLBACK_STDPAR` is not exported by the compiled library target.
 * The packed format is intended to be stable for a given bit width and sign mode, but PERNIX is still pre-1.0.
 
 ## Performance Notes

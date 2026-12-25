@@ -56,7 +56,6 @@ inline const pernix::internal::dispatch_registry::BackendDescriptor* find_backen
 constexpr std::string_view architecture_name(const pernix::Backend backend) noexcept {
     switch (backend) {
         case pernix::Backend::Fallback:
-        case pernix::Backend::FallbackStdpar:
         case pernix::Backend::Auto:
             return "portable";
         case pernix::Backend::Arm64Neon:

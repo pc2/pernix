@@ -12,7 +12,6 @@ enum class Backend : u8 {
     X86Avx512Vbmi  = PERNIX_BACKEND_X86_AVX512_VBMI,
     Arm64Neon      = PERNIX_BACKEND_ARM64_NEON,
     Arm64Sve       = PERNIX_BACKEND_ARM64_SVE,
-    FallbackStdpar = PERNIX_BACKEND_FALLBACK_STDPAR,
 };
 
 // Runtime identities for independently selectable CPU stages. These are

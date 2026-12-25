@@ -1239,13 +1239,10 @@ inline RegistryReport register_benchmarks(const Options& options) {
             report.operations_unavailable.emplace_back(validation::operation_name(operation));
         }
     }
-    for (const auto backend : {pernix::Backend::FallbackStdpar, pernix::Backend::X86Avx512Vbmi, pernix::Backend::X86Bmi2,
-                               pernix::Backend::X86Avx2, pernix::Backend::Arm64Neon, pernix::Backend::Arm64Sve}) {
+    for (const auto backend : {pernix::Backend::X86Avx512Vbmi, pernix::Backend::X86Bmi2, pernix::Backend::X86Avx2,
+                               pernix::Backend::Arm64Neon, pernix::Backend::Arm64Sve}) {
         if (validation::backend_availability(backend, features) == validation::AvailabilityReason::NotCompiled) {
             switch (backend) {
-                case pernix::Backend::FallbackStdpar:
-                    report.not_compiled.emplace_back("fallback-stdpar");
-                    break;
                 case pernix::Backend::X86Avx512Vbmi:
                     report.not_compiled.emplace_back("x86-avx512-vbmi");
                     break;

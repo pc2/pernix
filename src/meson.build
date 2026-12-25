@@ -25,15 +25,6 @@ backend_definitions = []
 backend_dependencies = []
 core_sources = files('pernix.cpp', 'dispatch/select.cpp', 'execution.cpp', 'runtime_stage_dispatch.cpp')
 
-stdpar_enabled = false
-if not get_option('stdpar').disabled()
-  if cpp_compiler.has_header('execution')
-    stdpar_enabled = true
-  elif get_option('stdpar').enabled()
-    error('stdpar=enabled requires a C++ standard library with <execution>')
-  endif
-endif
-
 subdir('cpu/scalar')
 if host_arch == 'x86_64'
   subdir('cpu/x86_64')
@@ -86,28 +77,19 @@ pernix_dep = declare_dependency(
 )
 
 header_only_args = []
-header_only_dependencies = []
 cpp20_flag = cpp_compiler.get_id() == 'msvc' ? '/std:c++20' : '-std=c++20'
 header_only_args += cpp_compiler.get_supported_arguments([cpp20_flag])
-if stdpar_enabled
-  header_only_args += ['-DPERNIX_BUILD_FALLBACK_STDPAR=1']
-  tbb_dep = dependency('tbb', required: false)
-  if tbb_dep.found()
-    header_only_dependencies += [tbb_dep]
-  endif
-endif
 
 pernix_header_only_dep = declare_dependency(
   include_directories: project_include,
   compile_args: header_only_args,
-  dependencies: header_only_dependencies,
 )
 
 if openmp_enabled
   pernix_header_only_openmp_dep = declare_dependency(
     include_directories: project_include,
     compile_args: header_only_args + ['-DPERNIX_HEADER_ONLY_OPENMP=1'],
-    dependencies: header_only_dependencies + openmp_dependencies,
+    dependencies: openmp_dependencies,
   )
 endif
 

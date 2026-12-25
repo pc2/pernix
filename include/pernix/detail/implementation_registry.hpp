@@ -170,9 +170,6 @@ struct BackendDescriptor {
 
 inline constexpr BackendDescriptor kBackendDescriptors[] = {
     PERNIX_BACKEND_DESCRIPTOR(Fallback, fallback, "scalar", 0U, kScalarCodecCapabilities),
-#if defined(PERNIX_BUILD_FALLBACK_STDPAR)
-    PERNIX_BACKEND_DESCRIPTOR(FallbackStdpar, fallback_stdpar, "stdpar", 0U, kCodecCapabilities),
-#endif
 #if defined(PERNIX_BUILD_X86_AVX512_VBMI)
     PERNIX_BACKEND_DESCRIPTOR(X86Avx512Vbmi, avx512vbmi, "x86-avx512-vbmi",
                               CpuAvx512F | CpuAvx512Dq | CpuAvx512Bw | CpuAvx512Vl | CpuAvx512Vbmi, kCodecCapabilities),
@@ -415,7 +412,6 @@ constexpr bool is_known_backend(const Backend backend) noexcept {
         case Backend::X86Avx512Vbmi:
         case Backend::Arm64Neon:
         case Backend::Arm64Sve:
-        case Backend::FallbackStdpar:
             return true;
         default:
             return false;

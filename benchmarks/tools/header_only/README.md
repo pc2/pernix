@@ -27,7 +27,7 @@ The link line should contain Google Benchmark but no `libpernix` or other PERNIX
 
 ## Run a single build
 
-The default `initial` matrix reproduces the Goal 02 workload shape: f32, widths 1/12/32, all five block sizes, and 32 blocks per request. It includes callback resolution, quantize, signed dequantize, pack, unpack, complete compress and signed decompress.
+The default `initial` matrix reproduces the Goal 02 workload shape: f32, widths 1/12/32, all five block sizes, and 32 blocks per request. It includes callback resolution, quantize, signed dequantize, pack, unpack, complete compress and signed decompress. Quantize, pack and unpack use the original all-zero stage fixtures; complete compression uses the original deterministic quarter-step sequence, and decompression consumes the corresponding packed compression output.
 
 ```bash
 taskset -c 2 build-header-only/benchmarks/tools/header_only/pernix-header-only-bench \

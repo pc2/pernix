@@ -48,6 +48,7 @@ struct Case {
     bool signed_values = true;
     int rounding_mode = FE_TONEAREST;
     bool rounding_stress = false;
+    bool zero_stage_input = false;
 };
 
 std::string_view operation_name(const Operation operation) noexcept {
@@ -96,6 +97,7 @@ std::string case_name(const Case& test_case) {
     }
     result += "/bits:" + std::to_string(test_case.bits) + "/block:" + std::to_string(test_case.block_bytes);
     if (test_case.operation != Operation::Resolve) result += "/blocks:" + std::to_string(test_case.blocks);
+    if (test_case.zero_stage_input) result += "/dataset:zero";
     if (test_case.rounding_stress) {
         result += "/round:" + std::string(rounding_name(test_case.rounding_mode)) + "/scale:1.25";
     }
@@ -117,6 +119,10 @@ private:
 
 template <typename FloatT>
 void fill_input(const Case& test_case, const std::span<FloatT> values) {
+    if (test_case.zero_stage_input) {
+        std::fill(values.begin(), values.end(), FloatT{0});
+        return;
+    }
     for (std::size_t index = 0; index < values.size(); ++index) {
         const auto quarter_steps = static_cast<int>(index % 37U) - 18;
         values[index] = static_cast<FloatT>(quarter_steps) * static_cast<FloatT>(0.25);
@@ -155,11 +161,19 @@ void run_case(benchmark::State& state, const Case& test_case) {
 
     const std::uint32_t raw_mask = pernix::validation::raw_value_mask(test_case.bits);
     for (std::size_t index = 0; index < count; ++index) {
-        raw_values[index] = static_cast<RawValue>((index * 0x9E3779B1U + 0xA5A5U) & raw_mask);
+        raw_values[index] = test_case.zero_stage_input
+                                ? RawValue{0}
+                                : static_cast<RawValue>((index * 0x9E3779B1U + 0xA5A5U) & raw_mask);
         signed_values[index] = static_cast<SignedValue>(pernix::validation::interpret_signed(raw_values[index], test_case.bits));
         oracle_raw[index] = static_cast<std::uint32_t>(signed_values[index]);
     }
-    if (!pernix::validation::pack_raw_values(raw_values, test_case.bits, test_case.block_bytes, packed_input)) {
+    if (test_case.operation == Operation::Decompress) {
+        if (!pernix::validation::compress_oracle<FloatT>(input, test_case.bits, test_case.block_bytes,
+                                                         inverse_scale, packed_input)) {
+            state.SkipWithError("independent compression oracle rejected decompression input");
+            return;
+        }
+    } else if (!pernix::validation::pack_raw_values(raw_values, test_case.bits, test_case.block_bytes, packed_input)) {
         state.SkipWithError("independent pack oracle rejected deterministic input");
         return;
     }
@@ -341,9 +355,10 @@ void register_case(const Case test_case) {
 }
 
 void add_workload(const bool use_double, const unsigned bits, const std::uint32_t block_bytes,
-                  const std::uint32_t blocks, const bool add_unsigned) {
+                  const std::uint32_t blocks, const bool add_unsigned, const bool zero_stage_input = false) {
     for (const auto operation : {Operation::Quantize, Operation::Pack, Operation::Unpack, Operation::Compress}) {
-        register_case(Case{operation, use_double, bits, block_bytes, blocks});
+        const bool zero = zero_stage_input && operation != Operation::Compress;
+        register_case(Case{operation, use_double, bits, block_bytes, blocks, true, FE_TONEAREST, false, zero});
     }
     register_case(Case{Operation::Dequantize, use_double, bits, block_bytes, blocks, true});
     register_case(Case{Operation::Decompress, use_double, bits, block_bytes, blocks, true});
@@ -357,7 +372,7 @@ void register_initial_matrix() {
     for (const unsigned bits : {1U, 12U, 32U}) {
         for (const std::uint32_t block_bytes : {64U, 128U, 256U, 512U, 1024U}) {
             register_case(Case{Operation::Resolve, false, bits, block_bytes, 32});
-            add_workload(false, bits, block_bytes, 32, false);
+            add_workload(false, bits, block_bytes, 32, false, true);
         }
     }
 }

@@ -18,6 +18,7 @@ if git_status_result.returncode() == 0
   benchmark_git_dirty = git_status_result.stdout().strip() == '' ? 'false' : 'true'
 endif
 benchmark_compiler_flags = 'buildtype=' + get_option('buildtype')
+benchmark_compiler_flags += ';optimization=' + get_option('optimization')
 benchmark_compiler_flags += ';cpp_args=' + ' '.join(get_option('cpp_args'))
 benchmark_compiler_flags += ';sanitize=' + get_option('b_sanitize')
 benchmark_compiler_flags += ';coverage=' + (get_option('b_coverage') ? 'true' : 'false')
@@ -98,3 +99,5 @@ benchmark(
   suite: ['benchmark', 'smoke'],
   timeout: 180,
 )
+
+subdir('tools/header_only')

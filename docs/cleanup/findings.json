@@ -514,7 +514,7 @@
       "problem": "It may be obsolete, but installed headers and downstream use are not covered by an in-tree reference search.",
       "proposed_solution": "Inspect SVE2 compile diagnostics and downstream usage. Remove only if no supported source path or compatibility policy depends on it.",
       "expected_benefits": ["Remove an obsolete marker if confirmed unused", "Clarify SVE2 header responsibility"],
-      "estimated_lines_removed": 3,
+      "estimated_lines_removed": null,
       "performance_impact": "No expected runtime impact.",
       "dependencies": ["API-001"],
       "required_validation": ["SVE2 native/cross compile", "Installed header consumer check", "Downstream usage review"]

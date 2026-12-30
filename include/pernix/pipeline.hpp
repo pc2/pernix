@@ -1383,7 +1383,13 @@ private:
     }
 
     static detail::SignedQuantizedValue sign_extend_runtime(const detail::RawPackedValue value, const u8 bits) noexcept {
-        return detail::codec_contract::sign_extend_unchecked(value, bits);
+        if (bits == 1) return static_cast<detail::SignedQuantizedValue>(value & 1U);
+        const u32 mask = bits == 32 ? 0xFFFFFFFFU : (u32{1} << bits) - 1U;
+        const u32 masked = value & mask;
+        const u32 sign_bit = u32{1} << (bits - 1U);
+        const i64 extended = (masked & sign_bit) != 0 ? static_cast<i64>(masked) - (i64{1} << bits)
+                                                       : static_cast<i64>(masked);
+        return static_cast<detail::SignedQuantizedValue>(extended);
     }
 
     RuntimePipelineReport make_report() const noexcept {

@@ -1,4 +1,5 @@
 #include <pernix/pernix.hpp>
+#include <pernix/detail/integer_representation.hpp>
 #include "../validation/oracle.hpp"
 
 #include <algorithm>
@@ -13,14 +14,88 @@
 #include <utility>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 namespace {
-constexpr std::array<u32, 5> kBlockSizes{64, 128, 256, 512, 1024};
+constexpr const auto& kBlockSizes = pernix::detail::supported_block_sizes;
 constexpr u32 kBlockCount = 3;
+
+constexpr std::array<u32, 5> kIndependentBlockSizeContract{64, 128, 256, 512, 1024};
+
+consteval bool geometry_contract_is_correct() {
+    using namespace pernix::detail;
+    if (supported_block_size_count != kIndependentBlockSizeContract.size() ||
+        supported_block_size_mask != 0b11111U || block_size_index(0) != supported_block_size_count ||
+        block_size_index(96) != supported_block_size_count || block_size_from_index(supported_block_size_count) != 0) {
+        return false;
+    }
+
+    for (usize index = 0; index < kIndependentBlockSizeContract.size(); ++index) {
+        const u32 expected_bytes = kIndependentBlockSizeContract[index];
+        if (supported_block_sizes[index] != expected_bytes || block_size_from_index(index) != expected_bytes ||
+            !is_valid_block_size(expected_bytes) || block_size_index(expected_bytes) != index ||
+            block_size_bit(expected_bytes) != static_cast<u16>(u16{1} << index)) {
+            return false;
+        }
+        for (u8 bits = min_bit_width; bits <= max_bit_width; ++bits) {
+            if (elements_per_block(bits, expected_bytes) != (expected_bytes * 8U) / bits ||
+                bit_width_index(bits) != static_cast<usize>(bits - min_bit_width)) {
+                return false;
+            }
+        }
+    }
+
+    return !is_valid_block_size(0) && !is_valid_block_size(32) && !is_valid_block_size(96) &&
+           !is_valid_block_size(2048) && !is_valid_block_size(std::numeric_limits<usize>::max()) &&
+           !is_valid_bit_width(0) && !is_valid_bit_width(33) &&
+           bit_width_index(0) == supported_bit_width_count && bit_width_index(33) == supported_bit_width_count;
+}
+
+static_assert(geometry_contract_is_correct());
+
+template <u8 Bits>
+consteval bool integer_representation_is_correct() {
+    constexpr u32 expected_mask = [] {
+        if constexpr (Bits == 32) return std::numeric_limits<u32>::max();
+        else return (u32{1} << Bits) - 1U;
+    }();
+    constexpr i64 expected_minimum = Bits == 1 ? 0 : -(i64{1} << (Bits - 1U));
+    constexpr i64 expected_maximum = Bits == 1 ? 1 : (i64{1} << (Bits - 1U)) - 1;
+    constexpr u32 sign_bit = u32{1} << (Bits - 1U);
+    const i32 expected_sign_extension = Bits == 1 ? 1 : static_cast<i32>(expected_minimum);
+    return pernix::detail::bit_mask<Bits>() == expected_mask &&
+           pernix::detail::codec_contract::raw_mask(Bits) == expected_mask &&
+           pernix::detail::codec_contract::raw_mask_unchecked(Bits) == expected_mask &&
+           pernix::detail::codec_contract::signed_minimum(Bits) == expected_minimum &&
+           pernix::detail::codec_contract::signed_maximum(Bits) == expected_maximum &&
+           pernix::detail::sign_extend<Bits>(expected_mask) == (Bits == 1 ? 1 : -1) &&
+           pernix::detail::codec_contract::sign_extend_unchecked(expected_mask, Bits) == (Bits == 1 ? 1 : -1) &&
+           pernix::detail::sign_extend<Bits>(sign_bit) == expected_sign_extension;
+}
+
+template <std::size_t... Indices>
+consteval bool all_integer_representations_are_correct(std::index_sequence<Indices...>) {
+    return (integer_representation_is_correct<static_cast<u8>(Indices + 1U)>() && ...);
+}
+
+static_assert(all_integer_representations_are_correct(std::make_index_sequence<pernix::detail::supported_bit_width_count>{}));
+static_assert(std::is_signed_v<pernix::detail::SignedQuantizedValue>);
+static_assert(std::is_unsigned_v<pernix::detail::RawPackedValue>);
+static_assert(pernix::detail::codec_contract::raw_mask(0) == 0);
+static_assert(pernix::detail::codec_contract::raw_mask(33) == std::numeric_limits<u32>::max());
+static_assert(pernix::detail::codec_contract::raw_mask_unchecked(1) == 1U);
+static_assert(pernix::detail::codec_contract::raw_mask_unchecked(32) == std::numeric_limits<u32>::max());
+static_assert(pernix::detail::codec_contract::signed_minimum(0) == 0);
+static_assert(pernix::detail::codec_contract::signed_minimum(33) == 0);
+static_assert(pernix::detail::codec_contract::signed_maximum(0) == 0);
+static_assert(pernix::detail::codec_contract::signed_maximum(33) == 0);
+static_assert(pernix::detail::codec_contract::sign_extend(1, 0) == 0);
+static_assert(pernix::detail::codec_contract::sign_extend(1, 33) == 0);
+static_assert(pernix::detail::codec_contract::sign_extend(0xffffffffU, 32) == -1);
 
 struct CodecCase {
     u8 bit_width;

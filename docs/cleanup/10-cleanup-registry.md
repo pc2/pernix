@@ -2,7 +2,9 @@
 
 Baseline: `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`. The canonical, machine-readable registry is [`findings.json`](findings.json); it contains exact locations, evidence, status, priority, risk, expected benefit and required validation. This page is an index only.
 
-Status `open` means the finding needs implementation or a deliberate decision. Status `retained` records an existing runtime mechanism that is justified; it prevents later work from deleting or moving the choice into a hot loop. Confidence is `confirmed` for source-observed behavior and `candidate` where design/performance evidence is still required.
+Status `open` means the finding needs implementation or a deliberate decision. Status `retained` records a justified runtime mechanism or a compile-time mechanism intentionally kept. Status `implemented` means the proposed change landed; consult `validation_status` for its evidence level. Confidence is `confirmed` for source-observed behavior and `candidate` where design/performance evidence is still required.
+
+After Goal 02: **27 findings — 16 open, 9 retained, 2 implemented**. Detailed implementation decisions, evidence and limitations are in [reports/goal-02.md](reports/goal-02.md).
 
 | ID | Category | Finding | Status | Priority |
 |---|---|---|---|---|
@@ -18,8 +20,8 @@ Status `open` means the finding needs implementation or a deliberate decision. S
 | LUT-005 | Lookup tables | Runtime CUDA device/domain capabilities | retained | P1 |
 | LUT-008 | Lookup tables | Mathematical compile-time bit-width masks | retained | P3 |
 | LUT-009 | Lookup tables | Runtime boundary choice of specialized legacy kernels | retained | P2 |
-| CT-001 | Compile-time | Single block-size geometry definition | open | P1 |
-| CT-002 | Compile-time | Consolidate header-only and compiled scalar callback builders | open | P2 |
+| CT-001 | Compile-time | Single block-size geometry definition | implemented | P1 |
+| CT-002 | Compile-time | Consolidate header-only and compiled scalar callback builders | implemented | P2 |
 | CT-003 | Compile-time | Specialize CUDA staged dequantization invariants at launch | open | P1 |
 | LUT-006 | Lookup tables | CUDA width switches select templated kernels at launch | retained | P2 |
 | LUT-007 | Lookup tables | Runtime status-to-message mappings on error paths | retained | P3 |

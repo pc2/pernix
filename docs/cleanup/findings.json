@@ -141,7 +141,14 @@
       "estimated_lines_removed": null,
       "performance_impact": "No change proposed; compile-time and resulting code size should remain monitored.",
       "dependencies": [],
-      "required_validation": ["Compile-time table assertions", "All bit-width packing/unpacking tests", "Inspect generated code if table definitions change"]
+      "validation_status": "revalidated",
+      "implementation_summary": "Retained existing constexpr pack, unpack and NEON tables without rewriting their generators.",
+      "validation_evidence": [
+        "All-width pack/unpack, independent oracle and golden-vector tests passed.",
+        "No runtime or dynamic initialization was added; the three table source files were unchanged."
+      ],
+      "required_validation": ["Compile-time table assertions", "All bit-width packing/unpacking tests", "Inspect generated code if table definitions change"],
+      "goal_02_commits": ["a10c866afd2539c065b0ae98e99645fb65ef9a0e", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"]
     },
     {
       "id": "LUT-002",
@@ -162,7 +169,14 @@
       "estimated_lines_removed": null,
       "performance_impact": "Performance-critical; no change without native ARM SVE measurements.",
       "dependencies": [],
-      "required_validation": ["SVE vector-length functional matrix", "Native ARM instruction and throughput measurements"]
+      "validation_status": "functional-only",
+      "implementation_summary": "Retained SVE2 runtime vector-length-dependent predicates and indices; no SVE2 table implementation was changed.",
+      "validation_evidence": [
+        "QEMU ARM64 SVE/SVE2 vector-length functional matrix passed at 18 SVE requested lengths and 17 SVE2 requested lengths.",
+        "Native SVE throughput was unavailable and is deferred to Goal 06; emulation results are not performance evidence."
+      ],
+      "required_validation": ["SVE vector-length functional matrix", "Native ARM instruction and throughput measurements"],
+      "goal_02_commits": ["a10c866afd2539c065b0ae98e99645fb65ef9a0e", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"]
     },
     {
       "id": "LUT-003",
@@ -236,15 +250,15 @@
       "id": "CT-001",
       "title": "Derive block-size validation, bit and index from one definition",
       "category": "compile-time",
-      "status": "open",
+      "status": "implemented",
       "priority": "P1",
       "risk": "medium",
       "confidence": "confirmed",
       "classification": "CT-7",
       "locations": [
-        {"path": "include/pernix/detail/layout.hpp", "symbol": "is_valid_block_size", "lines": "15-17"},
-        {"path": "include/pernix/detail/implementation_registry.hpp", "symbol": "block_size_bit", "lines": "96-111"},
-        {"path": "include/pernix/pipeline.hpp", "symbol": "resolve_runtime_stage_functions block index", "lines": "127-145"},
+        {"path": "include/pernix/detail/layout.hpp", "symbol": "is_valid_block_size", "lines": "16-61"},
+        {"path": "include/pernix/detail/implementation_registry.hpp", "symbol": "block_size_bit", "lines": "90-131"},
+        {"path": "include/pernix/pipeline.hpp", "symbol": "resolve_runtime_stage_functions block index", "lines": "121-160"},
         {"path": "validation/registry.hpp", "symbol": "kBlockSizes", "lines": "21-21"},
         {"path": "benchmarks/common/registration.hpp", "symbol": "block-size capability filtering", "lines": "110-125"}
       ],
@@ -255,20 +269,31 @@
       "estimated_lines_removed": null,
       "performance_impact": "Expected neutral or lower boundary overhead; keep lookup out of processing loops.",
       "dependencies": [],
-      "required_validation": ["All five block sizes and invalid sizes", "All widths 1 through 32", "Build production, validation and benchmark targets", "Compare optimized code for boundary mapping"]
+      "validation_status": "validated",
+      "implementation_summary": "Implemented in detail/layout.hpp: derived width/block counts, supported block enumeration, validity, arithmetic index/inverse and capability bits. Replaced the registry and header-only block switches; centralized consumers and retained an independent fixed contract in the tests.",
+      "validation_evidence": [
+        "Final-source GCC release passed 14/14 Meson targets; GCC debug ASan/UBSan passed 7/7.",
+        "Compile-time contracts cover all five block sizes, mappings, invalid sizes and all 32 widths; the independent oracle matrix ran 320 type-expanded width/block cases.",
+        "Final-source Clang release passed 9/9 targets; native x86, AArch64 GCC cross/QEMU, 18 SVE requested lengths, 17 SVE2 requested lengths, and the 20-case ARM fusion vector-length matrix passed.",
+        "Final-source Intel SDE VBMI passed 10 functional tests; the native-unavailable guard was expectedly skipped under SDE.",
+        "Optimized GCC assembly probe showed range/bit validation and arithmetic indexing; masks for fixed template widths compile to immediates.",
+        "CUDA compiler unavailable; CUDA translation-unit compilation was not run."
+      ],
+      "required_validation": ["All five block sizes and invalid sizes", "All widths 1 through 32", "Build production, validation and benchmark targets", "Compare optimized code for boundary mapping"],
+      "goal_02_commits": ["a10c866afd2539c065b0ae98e99645fb65ef9a0e", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"]
     },
     {
       "id": "CT-002",
       "title": "Consolidate duplicate scalar callback-table builders",
       "category": "compile-time",
-      "status": "open",
+      "status": "implemented",
       "priority": "P2",
       "risk": "medium",
       "confidence": "confirmed",
       "classification": "CT-4",
       "locations": [
-        {"path": "src/runtime_stage_dispatch.cpp", "symbol": "make_quantize_table; make_pack_table; make_unpack_table; fill_numerical; fill_integer", "lines": "113-157"},
-        {"path": "include/pernix/pipeline.hpp", "symbol": "make_header_*_table; resolve_runtime_stage_functions", "lines": "63-158"}
+        {"path": "src/runtime_stage_dispatch.cpp", "symbol": "make_quantize_table; make_pack_table; make_unpack_table; fill_numerical; fill_integer", "lines": "118-161"},
+        {"path": "include/pernix/pipeline.hpp", "symbol": "make_header_*_table; resolve_runtime_stage_functions", "lines": "64-160"}
       ],
       "current_implementation": "Compiled dispatch builds backend-tagged function pointer tables; the header-only scalar resolver separately builds equivalent width/layout tables. Runtime bit width and block size select callbacks once.",
       "problem": "The lookup mechanism is appropriately at the request boundary, but parallel builders can drift and increase template compile work.",
@@ -277,7 +302,17 @@
       "estimated_lines_removed": null,
       "performance_impact": "No intended runtime change; measure header compile time, binary size and resolved callback throughput.",
       "dependencies": ["CT-001"],
-      "required_validation": ["Header-only and compiled tests", "All widths and block sizes", "Compile time and binary size comparison", "Ensure no dispatch is added to inner loops"]
+      "validation_status": "validated",
+      "implementation_summary": "Compiled and header-only scalar callback builders now use the same constexpr index-sequence table generator and canonical dimensions. Runtime selection remains at the resolver boundary; redundant header-only dequantization tables were removed because the scalar implementation is width-independent.",
+      "validation_evidence": [
+        "Final-source compiled and header-only GCC release tests passed; scalar-only static and installed header-only consumers passed; Clang release passed 9/9 targets.",
+        "Callback table dimensions are compile-time asserted and width/layout callbacks remain specialized.",
+        "All 270 matching native scalar smoke benchmark cases retained identical names; five repetitions were compared. Overall median latency changed by +0.21%; no operation-family median crossed +3%.",
+        "Six interleaved exact-final installed C++ consumer compiles measured 3.288 s median before and 3.344 s after (+1.73%).",
+        "Dynamic exports matched between starting and after shared libraries."
+      ],
+      "required_validation": ["Header-only and compiled tests", "All widths and block sizes", "Compile time and binary size comparison", "Ensure no dispatch is added to inner loops"],
+      "goal_02_commits": ["6fa4b99c53e6a655f56451e61000b82c60c1ab50", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"]
     },
     {
       "id": "CT-003",
@@ -359,8 +394,8 @@
       "confidence": "confirmed",
       "classification": "CT-1",
       "locations": [
-        {"path": "include/pernix/detail/integer_representation.hpp", "symbol": "bit_mask", "lines": "1-61"},
-        {"path": "include/pernix/detail/implementation_registry.hpp", "symbol": "all_width_block_masks", "lines": "88-94"}
+        {"path": "include/pernix/detail/integer_representation.hpp", "symbol": "bit_mask", "lines": "18-25"},
+        {"path": "include/pernix/detail/implementation_registry.hpp", "symbol": "all_width_block_masks", "lines": "90-95"}
       ],
       "current_implementation": "The integer representation header defines bit-width bounds and constexpr masks. Width-specific kernel templates use compile-time values.",
       "problem": "Duplicated handwritten mask constants elsewhere could drift, but no broad runtime mask table is needed for the canonical function.",
@@ -369,7 +404,15 @@
       "estimated_lines_removed": null,
       "performance_impact": "No change proposed; compile-time constants should optimize directly.",
       "dependencies": [],
-      "required_validation": ["Widths 1 and 32 boundary checks", "All-width pack/unpack correctness", "Unsigned overflow and shift safety review"]
+      "validation_status": "revalidated",
+      "implementation_summary": "Retained codec_contract::raw_mask as the mathematical source for width-specific masks; added a validated-width raw_mask_unchecked core for sign extension to preserve optimized runtime-width code generation.",
+      "validation_evidence": [
+        "Compile-time assertions cover masks, signed bounds and sign extension for widths 1 through 32, including width 32 and invalid checked inputs.",
+        "GCC optimized assembly for the unchecked sign-extension helper matches the former inline formula.",
+        "All release and sanitizer test targets passed."
+      ],
+      "required_validation": ["Widths 1 and 32 boundary checks", "All-width pack/unpack correctness", "Unsigned overflow and shift safety review"],
+      "goal_02_commits": ["a10c866afd2539c065b0ae98e99645fb65ef9a0e", "6fa4b99c53e6a655f56451e61000b82c60c1ab50", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"]
     },
     {
       "id": "LUT-009",
@@ -609,17 +652,17 @@
     }
   ],
   "lookup_classifications": [
-    {"id": "LUT-001", "classification": "CT-2", "decision": "Keep compile-time generated permute, spill and shift arrays."},
-    {"id": "LUT-002", "classification": "CT-6", "decision": "Keep SVE vector-length-aware runtime values; benchmark any caching or hoisting on native SVE."},
+    {"id": "LUT-001", "classification": "CT-2", "decision": "Retained and revalidated: keep constexpr-generated permute, spill and shift arrays; no generator rewrite."},
+    {"id": "LUT-002", "classification": "CT-6", "decision": "Retained: keep SVE vector-length-aware runtime values; native caching/hoisting performance remains for Goal 06."},
     {"id": "LUT-003", "classification": "CT-6", "decision": "Keep small descriptor scans until measurements justify a different representation."},
     {"id": "LUT-004", "classification": "CT-5", "decision": "Keep cached runtime CPU and OS feature detection."},
     {"id": "LUT-005", "classification": "CT-5", "decision": "Keep runtime CUDA device, capability and domain checks at request/launch boundaries."},
     {"id": "LUT-006", "classification": "CT-4", "decision": "Keep CUDA bit-width switch selection at launch boundaries for templated kernels."},
     {"id": "CT-003", "classification": "CT-4", "decision": "Evaluate boundary specialization for staged CUDA dequantization width and rounding inputs; require native GPU performance and code-size evidence."},
     {"id": "LUT-007", "classification": "CT-5", "decision": "Keep runtime status-to-message mappings on the error path."},
-    {"id": "CT-001", "classification": "CT-7", "decision": "Remove repeated block-size lookup switches; derive mapping from one constexpr definition while preserving runtime validation."},
-    {"id": "CT-002", "classification": "CT-4", "decision": "Resolve runtime width/layout/backend once into specialized callbacks at the execution boundary."},
-    {"id": "LUT-008", "classification": "CT-1", "decision": "Use the existing mathematical constexpr mask definition; no runtime lookup is needed."},
+    {"id": "CT-001", "classification": "CT-7", "decision": "Implemented: derive supported sizes, validity, index, inverse and capability bit from detail/layout.hpp; preserve runtime validation."},
+    {"id": "CT-002", "classification": "CT-4", "decision": "Implemented: share constexpr callback-table generation; resolve runtime width/layout/backend at the execution boundary."},
+    {"id": "LUT-008", "classification": "CT-1", "decision": "Retained and revalidated: use the existing mathematical mask definition plus validated-width unchecked core; no runtime table."},
     {"id": "LUT-009", "classification": "CT-3", "decision": "Keep runtime selection among compile-time specialized kernel pointers; simplify generation only with performance evidence."},
     {"id": "DISP-002", "classification": "CT-1", "decision": "Share or statically verify the fusion type-pair relation; keep runtime compiled-availability checks."}
   ],
@@ -634,7 +677,8 @@
   },
   "statistics": {
     "finding_count": 27,
-    "open_count": 18,
+    "open_count": 16,
+    "implemented_count": 2,
     "retained_count": 9,
     "lookup_mechanism_count": 13,
     "exact_duplicate_files": 3,

@@ -2,16 +2,17 @@
 
 Baseline: `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`. Goals are ordered by dependency and validation scope. Each implementation goal should update finding status/evidence and remain independently reviewable. The sequence does not authorize public ABI, packed-format, numerical-contract, language-standard or architecture-support changes.
 
-## Goal 02 — Compile-time geometry and callback selection
+## Goal 02 — Compile-time geometry and callback selection (implemented)
 
 - **Findings:** CT-001, CT-002, LUT-001, LUT-002, LUT-008.
 - **Components:** `detail/layout.hpp`, implementation registry, runtime/header-only stage resolution, pack/unpack table generation.
 - **Objective and benefit:** Establish one constexpr block-size/geometry source and align duplicate scalar callback builders while retaining runtime width choice at the boundary.
-- **Dependencies:** None; preserve current baseline for code size and compile time.
+- **Outcome:** CT-001 and CT-002 are implemented. LUT-001 and LUT-008 remain retained and revalidated; LUT-002 remains retained with QEMU functional vector-length evidence and native performance deferred. The full report is [Cleanup Goal 02](reports/goal-02.md).
+- **Dependencies:** None. Starting and after measurements, test results and limitations are recorded in the Goal 02 report.
 - **Constraints:** C++20 only; no changes to 1–32 widths, five supported block sizes, signatures or packed output.
 - **Correctness:** Full scalar/header-only tests, all widths/block sizes, tails, invalid inputs, numerical edge values, installed header consumer.
 - **Benchmarks:** Compare native scalar throughput, binary/text size, compile time; no runtime lookup in inner loops.
-- **Acceptance:** Derived geometry matches all existing contracts; no correctness regression; report compile and size impact; runtime callback resolution remains one-time.
+- **Acceptance:** Met for available GCC/Clang, scalar/header-only, x86, ARM cross/QEMU and benchmark configurations. CUDA compilation could not run because `nvcc` is unavailable; native SVE performance remains a Goal 06 requirement for any SVE algorithm change.
 - **Risk:** Medium due header-only template instantiation and broad geometry consumers.
 
 ## Goal 03 — Backend metadata and dispatch ownership

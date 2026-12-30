@@ -123,7 +123,8 @@ inline pernix_status resolve_runtime_stage_functions(const StageBackend numerica
                                                       RuntimeStageFunctions* output) noexcept {
     if (output == nullptr) return PERNIX_STATUS_INVALID_ARGUMENT;
     if (!is_valid_bit_width(bit_width)) return PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH;
-    if (!is_valid_block_size(block_bytes)) return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
+    const usize block_index = block_size_index(block_bytes);
+    if (block_index >= supported_block_size_count) return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
     const auto valid_id = [](const StageBackend backend) {
         switch (backend) {
             case StageBackend::Automatic: case StageBackend::Scalar: case StageBackend::X86Bmi2:
@@ -137,7 +138,6 @@ inline pernix_status resolve_runtime_stage_functions(const StageBackend numerica
         (integer_backend != StageBackend::Automatic && integer_backend != StageBackend::Scalar)) {
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
-    const usize block_index = block_size_index(block_bytes);
     const usize width_index = bit_width_index(bit_width);
     static constexpr auto q32 = make_header_quantize_table<f32>();
     static constexpr auto q64 = make_header_quantize_table<f64>();

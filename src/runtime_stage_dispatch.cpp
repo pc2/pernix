@@ -115,27 +115,33 @@ void dequantize(std::span<const IntegerT> input, const FloatT scale, std::span<F
     backend_implementation<BackendTag>::template dequantize_unchecked<Bits>(input, scale, output);
 }
 
-template <typename BackendTag, typename FloatT, std::size_t... Index>
-constexpr auto make_quantize_table(std::index_sequence<Index...>) {
-    return std::array{&quantize<BackendTag, static_cast<unsigned>(Index + 1U), FloatT>...};
+template <typename BackendTag, typename FloatT>
+constexpr auto make_quantize_table() {
+    return make_compile_time_table<supported_bit_width_count>([]<std::size_t Index> {
+        return &quantize<BackendTag, static_cast<unsigned>(Index + min_bit_width), FloatT>;
+    });
 }
 
-template <typename BackendTag, std::size_t... Index>
-constexpr auto make_pack_table(std::index_sequence<Index...>) {
-    return std::array{&pack<BackendTag, static_cast<unsigned>(Index + 1U)>...};
+template <typename BackendTag>
+constexpr auto make_pack_table() {
+    return make_compile_time_table<supported_bit_width_count>([]<std::size_t Index> {
+        return &pack<BackendTag, static_cast<unsigned>(Index + min_bit_width)>;
+    });
 }
 
-template <typename BackendTag, std::size_t... Index>
-constexpr auto make_unpack_table(std::index_sequence<Index...>) {
-    return std::array{&unpack<BackendTag, static_cast<unsigned>(Index + 1U)>...};
+template <typename BackendTag>
+constexpr auto make_unpack_table() {
+    return make_compile_time_table<supported_bit_width_count>([]<std::size_t Index> {
+        return &unpack<BackendTag, static_cast<unsigned>(Index + min_bit_width)>;
+    });
 }
 
 template <typename BackendTag>
 bool fill_numerical(const u8 bit_width, RuntimeStageFunctions& functions) noexcept {
-    if (bit_width < 1 || bit_width > 32) return false;
-    const usize index = static_cast<usize>(bit_width - 1U);
-    static constexpr auto q32 = make_quantize_table<BackendTag, f32>(std::make_index_sequence<32>{});
-    static constexpr auto q64 = make_quantize_table<BackendTag, f64>(std::make_index_sequence<32>{});
+    const usize index = bit_width_index(bit_width);
+    static constexpr auto q32 = make_quantize_table<BackendTag, f32>();
+    static constexpr auto q64 = make_quantize_table<BackendTag, f64>();
+    static_assert(q32.size() == supported_bit_width_count && q64.size() == supported_bit_width_count);
     functions.quantize_f32 = q32[index];
     functions.quantize_f64 = q64[index];
     functions.dequantize_signed_f32 = &dequantize<BackendTag, 1, SignedQuantizedValue, f32>;
@@ -146,12 +152,11 @@ bool fill_numerical(const u8 bit_width, RuntimeStageFunctions& functions) noexce
 }
 
 template <typename BackendTag>
-bool fill_integer(const u8 bit_width, const u32 block_bytes, RuntimeStageFunctions& functions) noexcept {
-    if (bit_width < 1 || bit_width > 32) return false;
-    if (!is_valid_block_size(block_bytes)) return false;
-    const usize width_index = static_cast<usize>(bit_width - 1U);
-    static constexpr auto packers = make_pack_table<BackendTag>(std::make_index_sequence<32>{});
-    static constexpr auto unpackers = make_unpack_table<BackendTag>(std::make_index_sequence<32>{});
+bool fill_integer(const u8 bit_width, RuntimeStageFunctions& functions) noexcept {
+    const usize width_index = bit_width_index(bit_width);
+    static constexpr auto packers = make_pack_table<BackendTag>();
+    static constexpr auto unpackers = make_unpack_table<BackendTag>();
+    static_assert(packers.size() == supported_bit_width_count && unpackers.size() == supported_bit_width_count);
     functions.pack = packers[width_index];
     functions.unpack = unpackers[width_index];
     return true;
@@ -163,8 +168,8 @@ bool try_fill_numerical(const u8 bit_width, RuntimeStageFunctions& functions) no
 }
 
 template <typename BackendTag>
-bool try_fill_integer(const u8 bit_width, const u32 block_bytes, RuntimeStageFunctions& functions) noexcept {
-    return fill_integer<BackendTag>(bit_width, block_bytes, functions);
+bool try_fill_integer(const u8 bit_width, RuntimeStageFunctions& functions) noexcept {
+    return fill_integer<BackendTag>(bit_width, functions);
 }
 
 bool fill_numerical_backend(const StageBackend backend, const u8 bit_width,
@@ -193,34 +198,33 @@ bool fill_numerical_backend(const StageBackend backend, const u8 bit_width,
     }
 }
 
-bool fill_integer_backend(const StageBackend backend, const u8 bit_width, const u32 block_bytes,
-                          RuntimeStageFunctions& functions) noexcept {
+bool fill_integer_backend(const StageBackend backend, const u8 bit_width, RuntimeStageFunctions& functions) noexcept {
     switch (backend) {
         case StageBackend::Scalar:
-            return try_fill_integer<backend::Scalar>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::Scalar>(bit_width, functions);
 #if defined(PERNIX_BUILD_X86_BMI2_STAGES)
         case StageBackend::X86Bmi2:
-            return try_fill_integer<backend::BMI2>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::BMI2>(bit_width, functions);
 #endif
 #if defined(PERNIX_BUILD_X86_AVX2_STAGES)
         case StageBackend::X86Avx2:
-            return try_fill_integer<backend::AVX2>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::AVX2>(bit_width, functions);
 #endif
 #if defined(PERNIX_BUILD_X86_AVX512VBMI_STAGES)
         case StageBackend::X86Avx512VBMI:
-            return try_fill_integer<backend::AVX512VBMI>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::AVX512VBMI>(bit_width, functions);
 #endif
 #if defined(PERNIX_BUILD_ARM64_NEON_STAGES)
         case StageBackend::Arm64Neon:
-            return try_fill_integer<backend::NEON>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::NEON>(bit_width, functions);
 #endif
 #if defined(PERNIX_BUILD_ARM64_SVE_STAGES)
         case StageBackend::Arm64Sve:
-            return try_fill_integer<backend::SVE>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::SVE>(bit_width, functions);
 #endif
 #if defined(PERNIX_BUILD_ARM64_SVE2_STAGES)
         case StageBackend::Arm64Sve2:
-            return try_fill_integer<backend::SVE2>(bit_width, block_bytes, functions);
+            return try_fill_integer<backend::SVE2>(bit_width, functions);
 #endif
         default:
             return false;
@@ -266,7 +270,7 @@ pernix_status resolve_runtime_stage_functions(const StageBackend numerical_backe
     candidate.integer_backend = integer->backend;
     candidate.thread_safe = numerical->capabilities.common.thread_safe && integer->capabilities.common.thread_safe;
     if (!fill_numerical_backend(numerical->backend, bit_width, candidate) ||
-        !fill_integer_backend(integer->backend, bit_width, block_bytes, candidate) ||
+        !fill_integer_backend(integer->backend, bit_width, candidate) ||
         candidate.quantize_f32 == nullptr || candidate.quantize_f64 == nullptr || candidate.pack == nullptr ||
         candidate.unpack == nullptr || candidate.dequantize_signed_f32 == nullptr || candidate.dequantize_signed_f64 == nullptr ||
         candidate.dequantize_raw_f32 == nullptr || candidate.dequantize_raw_f64 == nullptr) {

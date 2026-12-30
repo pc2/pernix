@@ -3,6 +3,7 @@
 
 #include <pernix/compressor.hpp>
 #include <pernix/decompressor.hpp>
+#include <pernix/detail/codec_contract.hpp>
 #include <pernix/operations.hpp>
 
 #include <array>
@@ -29,6 +30,14 @@ struct PipelineReport {
 };
 
 namespace detail {
+template <std::size_t Count, typename Factory>
+constexpr auto make_compile_time_table(Factory factory) {
+    static_assert(Count > 0);
+    return [&]<std::size_t... Indices>(std::index_sequence<Indices...>) {
+        return std::array{factory.template operator()<Indices>()...};
+    }(std::make_index_sequence<Count>{});
+}
+
 using RuntimeQuantizeF32 = void (*)(std::span<const f32>, f32, std::span<SignedQuantizedValue>) noexcept;
 using RuntimeQuantizeF64 = void (*)(std::span<const f64>, f64, std::span<SignedQuantizedValue>) noexcept;
 using RuntimePack = void (*)(std::span<const SignedQuantizedValue>, std::span<u8>, u32, u32) noexcept;
@@ -81,29 +90,33 @@ template <unsigned Bits, typename IntegerT, typename FloatT>
 void header_scalar_dequantize(std::span<const IntegerT> input, const FloatT scale, std::span<FloatT> output) noexcept {
     backend_implementation<backend::Scalar>::template dequantize_unchecked<Bits>(input, scale, output);
 }
-template <typename FloatT, std::size_t... Index>
-constexpr auto make_header_quantize_table(std::index_sequence<Index...>) {
-    return std::array{&header_scalar_quantize<static_cast<unsigned>(Index + 1U), FloatT>...};
+template <typename FloatT>
+constexpr auto make_header_quantize_table() {
+    return make_compile_time_table<supported_bit_width_count>([]<std::size_t Index> {
+        return &header_scalar_quantize<static_cast<unsigned>(Index + min_bit_width), FloatT>;
+    });
 }
-template <unsigned Bits, std::size_t... Index>
-constexpr auto make_header_pack_layout_table(std::index_sequence<Index...>) {
-    return std::array{&header_scalar_pack<Bits, static_cast<usize>(64U << Index)>...};
+template <unsigned Bits>
+constexpr auto make_header_pack_layout_table() {
+    return make_compile_time_table<supported_block_size_count>([]<std::size_t Index> {
+        return &header_scalar_pack<Bits, block_size_from_index(Index)>;
+    });
 }
-template <unsigned Bits, std::size_t... Index>
-constexpr auto make_header_unpack_layout_table(std::index_sequence<Index...>) {
-    return std::array{&header_scalar_unpack<Bits, static_cast<usize>(64U << Index)>...};
+template <unsigned Bits>
+constexpr auto make_header_unpack_layout_table() {
+    return make_compile_time_table<supported_block_size_count>([]<std::size_t Index> {
+        return &header_scalar_unpack<Bits, block_size_from_index(Index)>;
+    });
 }
-template <std::size_t... Index>
-constexpr auto make_header_pack_table(std::index_sequence<Index...>) {
-    return std::array{make_header_pack_layout_table<static_cast<unsigned>(Index + 1U)>(std::make_index_sequence<5>{})...};
+constexpr auto make_header_pack_table() {
+    return make_compile_time_table<supported_bit_width_count>([]<std::size_t Index> {
+        return make_header_pack_layout_table<static_cast<unsigned>(Index + min_bit_width)>();
+    });
 }
-template <std::size_t... Index>
-constexpr auto make_header_unpack_table(std::index_sequence<Index...>) {
-    return std::array{make_header_unpack_layout_table<static_cast<unsigned>(Index + 1U)>(std::make_index_sequence<5>{})...};
-}
-template <typename FloatT, typename IntegerT, std::size_t... Index>
-constexpr auto make_header_dequantize_table(std::index_sequence<Index...>) {
-    return std::array{&header_scalar_dequantize<static_cast<unsigned>(Index + 1U), IntegerT, FloatT>...};
+constexpr auto make_header_unpack_table() {
+    return make_compile_time_table<supported_bit_width_count>([]<std::size_t Index> {
+        return make_header_unpack_layout_table<static_cast<unsigned>(Index + min_bit_width)>();
+    });
 }
 inline pernix_status resolve_runtime_stage_functions(const StageBackend numerical_backend, const StageBackend integer_backend,
                                                       const u8 bit_width, const u32 block_bytes,
@@ -124,34 +137,26 @@ inline pernix_status resolve_runtime_stage_functions(const StageBackend numerica
         (integer_backend != StageBackend::Automatic && integer_backend != StageBackend::Scalar)) {
         return PERNIX_STATUS_UNSUPPORTED_IMPLEMENTATION;
     }
-    usize block_index = 0;
-    switch (block_bytes) {
-        case 64: block_index = 0; break;
-        case 128: block_index = 1; break;
-        case 256: block_index = 2; break;
-        case 512: block_index = 3; break;
-        case 1024: block_index = 4; break;
-        default: return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
-    }
-    const usize width_index = static_cast<usize>(bit_width - 1U);
-    static constexpr auto q32 = make_header_quantize_table<f32>(std::make_index_sequence<32>{});
-    static constexpr auto q64 = make_header_quantize_table<f64>(std::make_index_sequence<32>{});
-    static constexpr auto ds32 = make_header_dequantize_table<f32, SignedQuantizedValue>(std::make_index_sequence<32>{});
-    static constexpr auto ds64 = make_header_dequantize_table<f64, SignedQuantizedValue>(std::make_index_sequence<32>{});
-    static constexpr auto du32 = make_header_dequantize_table<f32, RawPackedValue>(std::make_index_sequence<32>{});
-    static constexpr auto du64 = make_header_dequantize_table<f64, RawPackedValue>(std::make_index_sequence<32>{});
-    static constexpr auto packers = make_header_pack_table(std::make_index_sequence<32>{});
-    static constexpr auto unpackers = make_header_unpack_table(std::make_index_sequence<32>{});
+    const usize block_index = block_size_index(block_bytes);
+    const usize width_index = bit_width_index(bit_width);
+    static constexpr auto q32 = make_header_quantize_table<f32>();
+    static constexpr auto q64 = make_header_quantize_table<f64>();
+    static constexpr auto packers = make_header_pack_table();
+    static constexpr auto unpackers = make_header_unpack_table();
+    static_assert(q32.size() == supported_bit_width_count && q64.size() == supported_bit_width_count);
+    static_assert(packers.size() == supported_bit_width_count && unpackers.size() == supported_bit_width_count);
+    static_assert(packers.front().size() == supported_block_size_count &&
+                  unpackers.front().size() == supported_block_size_count);
     RuntimeStageFunctions candidate;
     candidate.numerical_backend = StageBackend::Scalar;
     candidate.integer_backend = StageBackend::Scalar;
     candidate.thread_safe = true;
     candidate.quantize_f32 = q32[width_index];
     candidate.quantize_f64 = q64[width_index];
-    candidate.dequantize_signed_f32 = ds32[width_index];
-    candidate.dequantize_signed_f64 = ds64[width_index];
-    candidate.dequantize_raw_f32 = du32[width_index];
-    candidate.dequantize_raw_f64 = du64[width_index];
+    candidate.dequantize_signed_f32 = &header_scalar_dequantize<min_bit_width, SignedQuantizedValue, f32>;
+    candidate.dequantize_signed_f64 = &header_scalar_dequantize<min_bit_width, SignedQuantizedValue, f64>;
+    candidate.dequantize_raw_f32 = &header_scalar_dequantize<min_bit_width, RawPackedValue, f32>;
+    candidate.dequantize_raw_f64 = &header_scalar_dequantize<min_bit_width, RawPackedValue, f64>;
     candidate.pack = packers[width_index][block_index];
     candidate.unpack = unpackers[width_index][block_index];
     *output = candidate;
@@ -519,8 +524,8 @@ pernix_status run_fused_decompress(const internal::dispatch_registry::FusionBack
 template <typename QuantBackendTag, typename PackBackendTag, typename QuantizePolicy, typename PackPolicy, unsigned Bits,
           usize BlockBytes = detail::fixed_block_size, typename FloatT = f32>
 class StagedCompressor {
-    static_assert(Bits >= 1 && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
-    static_assert(detail::is_valid_block_size(static_cast<u32>(BlockBytes)), "unsupported PERNIX block size");
+    static_assert(Bits >= detail::min_bit_width && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
+    static_assert(detail::is_valid_block_size(BlockBytes), "unsupported PERNIX block size");
     static_assert(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>, "PERNIX supports f32 and f64 values");
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
 
@@ -613,8 +618,8 @@ public:
 template <typename UnpackBackendTag, typename DequantBackendTag, typename UnpackPolicy, typename DequantizePolicy, unsigned Bits,
           usize BlockBytes = detail::fixed_block_size, typename FloatT = f32>
 class StagedDecompressor {
-    static_assert(Bits >= 1 && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
-    static_assert(detail::is_valid_block_size(static_cast<u32>(BlockBytes)), "unsupported PERNIX block size");
+    static_assert(Bits >= detail::min_bit_width && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
+    static_assert(detail::is_valid_block_size(BlockBytes), "unsupported PERNIX block size");
     static_assert(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>, "PERNIX supports f32 and f64 values");
     using Layout = detail::BlockLayout<Bits, BlockBytes>;
 
@@ -1378,13 +1383,7 @@ private:
     }
 
     static detail::SignedQuantizedValue sign_extend_runtime(const detail::RawPackedValue value, const u8 bits) noexcept {
-        if (bits == 1) return static_cast<detail::SignedQuantizedValue>(value & 1U);
-        const u32 mask = bits == 32 ? 0xFFFFFFFFU : (u32{1} << bits) - 1U;
-        const u32 masked = value & mask;
-        const u32 sign_bit = u32{1} << (bits - 1U);
-        const i64 extended = (masked & sign_bit) != 0 ? static_cast<i64>(masked) - (i64{1} << bits)
-                                                       : static_cast<i64>(masked);
-        return static_cast<detail::SignedQuantizedValue>(extended);
+        return detail::codec_contract::sign_extend_unchecked(value, bits);
     }
 
     RuntimePipelineReport make_report() const noexcept {

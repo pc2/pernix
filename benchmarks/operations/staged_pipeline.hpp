@@ -11,6 +11,7 @@
 
 #include <benchmark/benchmark.h>
 #include <pernix/pernix.hpp>
+#include <pernix/detail/codec_contract.hpp>
 #include <validation/datasets.hpp>
 #include <validation/oracle.hpp>
 
@@ -67,14 +68,7 @@ int compress_kernel_range(const pernix::detail::RuntimeStageFunctions& stages, c
 
 inline pernix::detail::SignedQuantizedValue sign_extend(const pernix::detail::RawPackedValue value,
                                                          const std::uint8_t bits) noexcept {
-    if (bits == 1) return static_cast<pernix::detail::SignedQuantizedValue>(value & 1U);
-    const std::uint32_t mask = bits == 32 ? 0xFFFFFFFFU : (std::uint32_t{1} << bits) - 1U;
-    const std::uint32_t masked = value & mask;
-    const std::uint32_t sign_bit = std::uint32_t{1} << (bits - 1U);
-    const std::int64_t extended = (masked & sign_bit) != 0
-                                      ? static_cast<std::int64_t>(masked) - (std::int64_t{1} << bits)
-                                      : static_cast<std::int64_t>(masked);
-    return static_cast<pernix::detail::SignedQuantizedValue>(extended);
+    return pernix::detail::codec_contract::sign_extend_unchecked(value, bits);
 }
 
 template <typename FloatT>

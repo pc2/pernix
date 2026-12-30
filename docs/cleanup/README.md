@@ -2,7 +2,7 @@
 
 This directory is the source of truth for the repository-wide cleanup plan. It records the tracked baseline at `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e` and contains findings only. No production implementation was changed during Goal 01.
 
-Goal 02 implemented the first scoped cleanup. Its source changes and validation evidence are recorded in [Cleanup Goal 02](reports/goal-02.md); the Goal 01 baseline remains historical and unchanged.
+Goal 02 implemented the first scoped cleanup. Its source changes and validation evidence are recorded in [Cleanup Goal 02](reports/goal-02.md); the Goal 01 baseline remains historical and unchanged. CT-002 is awaiting header-only throughput validation, so the Goal 02 performance acceptance gate remains open.
 
 ## Read order
 
@@ -20,7 +20,7 @@ Goal 02 implemented the first scoped cleanup. Its source changes and validation 
 
 `findings.json` contains the machine-readable registry and lookup classifications. Markdown pages cite its stable IDs. Do not copy an item into a later implementation goal without carrying its validation constraints and status forward.
 
-Registry statuses use `open`, `retained`, and `implemented`. The separate `validation_status` field distinguishes validated implementations from retained runtime mechanisms that have functional-only or incomplete evidence. After Goal 02 the registry has 27 findings: 16 open, 9 retained and 2 implemented.
+Registry statuses use `open`, `retained`, and `implemented`. The separate `validation_status` field distinguishes validated implementations from retained runtime mechanisms and implementations awaiting performance evidence. After Goal 02 the registry has 27 findings: 16 open, 9 retained and 2 implemented.
 
 ## Scope and status
 

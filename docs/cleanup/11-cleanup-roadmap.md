@@ -12,7 +12,7 @@ Baseline: `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`. Goals are ordered by depen
 - **Constraints:** C++20 only; no changes to 1–32 widths, five supported block sizes, signatures or packed output.
 - **Correctness:** Full scalar/header-only tests, all widths/block sizes, tails, invalid inputs, numerical edge values, installed header consumer.
 - **Benchmarks:** Compare native scalar throughput, binary/text size, compile time; no runtime lookup in inner loops.
-- **Acceptance:** Met for available GCC/Clang, scalar/header-only, x86, ARM cross/QEMU and benchmark configurations. CUDA compilation could not run because `nvcc` is unavailable; native SVE performance remains a Goal 06 requirement for any SVE algorithm change.
+- **Acceptance:** Implementation and available correctness/build checks passed, but performance acceptance remains open. A temporary native header-only runtime benchmark crossed +3% for compression; the result appears sensitive to code layout and is documented in [Cleanup Goal 02](reports/goal-02.md). CUDA compilation could not run because `nvcc` is unavailable; native SVE performance remains a Goal 06 requirement for any SVE algorithm change. Goal 03 should wait until the default-build header-only signal is resolved or explicitly accepted with evidence.
 - **Risk:** Medium due header-only template instantiation and broad geometry consumers.
 
 ## Goal 03 — Backend metadata and dispatch ownership

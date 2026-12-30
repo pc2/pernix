@@ -2,7 +2,7 @@
 
 Baseline: `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`. The canonical, machine-readable registry is [`findings.json`](findings.json); it contains exact locations, evidence, status, priority, risk, expected benefit and required validation. This page is an index only.
 
-Status `open` means the finding needs implementation or a deliberate decision. Status `retained` records a justified runtime mechanism or a compile-time mechanism intentionally kept. Status `implemented` means the proposed change landed; consult `validation_status` for its evidence level. Confidence is `confirmed` for source-observed behavior and `candidate` where design/performance evidence is still required.
+Status `open` means the finding needs implementation or a deliberate decision. Status `retained` records a justified runtime mechanism or a compile-time mechanism intentionally kept. Status `implemented` means the proposed change landed; consult `validation_status` for its evidence level. CT-002 is implemented but awaits header-only throughput validation after a temporary native benchmark crossed the investigation threshold. Confidence is `confirmed` for source-observed behavior and `candidate` where design/performance evidence is still required.
 
 After Goal 02: **27 findings — 16 open, 9 retained, 2 implemented**. Detailed implementation decisions, evidence and limitations are in [reports/goal-02.md](reports/goal-02.md).
 

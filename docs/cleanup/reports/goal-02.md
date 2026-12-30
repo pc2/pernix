@@ -148,6 +148,10 @@ The 18 standalone scalar quantize/dequantize cases were compared with the separa
 
 The signed staged API cases that initially appeared slower were inspected and repeated. The optimized sign-extension loop is instruction-equivalent to the prior inline formula. In a pinned ABBA run, the same baseline binary varied about 10% between its first and last measurement as the VM warmed. Comparing the warmed baseline and after runs gave approximately +1.0% at block 512, +2.7% at block 1024 and +4.1% at block 256; the latter is near the trigger and is not stable across the ABBA samples. A reliable claim below 3% for every individual stage/API case is not supported by this virtualized host, but the complete matched suite has no operation-family median over the threshold.
 
+A separate temporary Google Benchmark harness measured the header-only `RuntimePipelineDispatcher` with both the starting and final headers, without linking PERNIX. It covered all five block sizes and widths 1, 12 and 32 with 32-block f32 requests. In a same-process, randomized comparison over seven repetitions, the 15 complete-compression cases had a +6.91% median and +13.24% mean latency change; 13 cases crossed +3%. A separate stage run showed quantize at +32.91% median, pack at +0.35%, unpack at +0.01% and dequantize at +0.35%. These temporary measurements are a reproducible investigation signal, not a release benchmark target.
+
+Representative quantize and pack callback bodies have identical optimized instruction sequences between the two revisions. Rebuilding the temporary comparison with `-falign-functions=64 -falign-loops=64` reduced the median comparison to -0.02% across cases, which points to code placement/alignment sensitivity after the header-only callback table changed. The repository release configuration does not use those flags, so this experiment does not resolve the default-build regression. Header-only compression performance remains unverified and is a Goal 02 acceptance blocker.
+
 QEMU and SDE timings are excluded from performance conclusions. Native SVE and CUDA throughput are unavailable. Goal 02 did not alter SVE algorithms or CUDA kernels.
 
 ## Compilation-time comparison
@@ -179,15 +183,16 @@ Public declarations and signatures were not edited. The installed C++ and C cons
 - CUDA compiler and NVIDIA runtime hardware were unavailable, so CUDA translation-unit compilation and GPU runtime tests remain unverified here.
 - QEMU validates ARM functionality, not native ARM performance. Native SVE performance and vector-length cache/hoist experiments remain deferred to Goal 06.
 - Intel SDE validates VBMI behavior, not native VBMI throughput.
+- Header-only runtime compression crossed the 3% investigation threshold in a temporary native benchmark. The observed difference appears sensitive to code layout; no production-default remedy has been validated. CT-002 is implemented but awaiting performance validation.
 - The exact final source passed the GCC release and sanitizer builds, the Clang release suite, the AArch64 cross/QEMU vector-length matrix, the native x86 suite and the Intel SDE VBMI suite. The SDE native-unavailable guard was expectedly skipped under emulation.
 - Benchmark noise is material for small one-block cases. Conclusions use matched names and repeated results, not an isolated fastest/slowest case.
 
 ## Registry updates
 
-`findings.json` remains the machine-readable source of truth. CT-001 and CT-002 move to `implemented`; LUT-001 and LUT-008 remain `retained` and revalidated; LUT-002 remains `retained` with functional-only vector-length evidence and native performance deferred. The registry stays at 27 findings: 16 open, 9 retained and 2 implemented. Each target entry records validation evidence and follow-up limitations.
+`findings.json` remains the machine-readable source of truth. CT-001 is implemented and validated. CT-002 is implemented but has `validation_status: awaiting-performance-validation` because the header-only compression benchmark crossed the investigation threshold. LUT-001 and LUT-008 remain `retained` and revalidated; LUT-002 remains `retained` with functional-only vector-length evidence and native performance deferred. The registry stays at 27 findings: 16 open, 9 retained and 2 implemented.
 
 The signed source commits are `a10c866afd2539c065b0ae98e99645fb65ef9a0e` (geometry), `6fa4b99c53e6a655f56451e61000b82c60c1ab50` (callback generation), and `b88013b10d61766abb8054b4ce9dd55f40fdb24a` (contract tests). The corresponding registry entries record these hashes. `git verify-commit` reported good signatures for all three and also emitted the existing `/home/woobb/.ssh/allowed_signers:1: missing key` diagnostic. The signing configuration was not changed. The documentation commit contains this report and registry/roadmap updates.
 
 ## Readiness for Goal 03
 
-Goal 03 can use `layout.hpp` as the shared compile-time source for block and width geometry. Runtime capability discovery and backend descriptors remain unchanged. The next goal may consolidate backend metadata at the boundary, depending on the Goal 01 roadmap, while preserving all current fallback reasons and compiled/uncompiled backend behavior.
+The implementation establishes `layout.hpp` as the shared compile-time source for block and width geometry. Runtime capability discovery and backend descriptors remain unchanged. Goal 03 should wait until the default-build header-only compression performance signal is confirmed and resolved or explicitly accepted with evidence; the temporary alignment experiment is not sufficient for acceptance.

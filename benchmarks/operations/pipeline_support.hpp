@@ -189,21 +189,21 @@ template <typename FloatT, std::size_t BlockBytes, typename PackBackendTag, type
 constexpr auto make_block_pipeline_table(std::index_sequence<Indices...>) {
     return std::array<StagedPipelineFunctions<FloatT>, sizeof...(Indices)>{
         StagedPipelineFunctions<FloatT>{
-            &compress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
-            &compress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
-            &compress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
-            &compress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
-            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, QuantBackendTag,
+            &compress_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
+            &compress_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
+            &compress_batch_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
+            &compress_batch_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, PackBackendTag, QuantBackendTag>,
+            &compress_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, PackBackendTag, QuantBackendTag,
                                    execution::OpenMP>,
-            &compress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, PackBackendTag, QuantBackendTag,
+            &compress_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, PackBackendTag, QuantBackendTag,
                                    execution::Sequential>,
-            &decompress_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
-            &decompress_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
-            &decompress_batch_kernel<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
-            &decompress_batch_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
-            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag,
+            &decompress_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
+            &decompress_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
+            &decompress_batch_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
+            &decompress_batch_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag>,
+            &decompress_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag,
                                      execution::OpenMP>,
-            &decompress_parallel_api<static_cast<unsigned>(Indices + 1U), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag,
+            &decompress_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, FloatT, UnpackBackendTag, DequantBackendTag,
                                      execution::Sequential>}...};
 }
 
@@ -213,27 +213,21 @@ template <typename FloatT, std::size_t BlockBytes, typename PackBackendTag = bac
 const StagedPipelineFunctions<FloatT>* select_pipeline_width(const u8 bit_width) noexcept {
     static constexpr auto table = make_block_pipeline_table<FloatT, BlockBytes, PackBackendTag, UnpackBackendTag,
                                                            QuantBackendTag, DequantBackendTag>(
-        std::make_index_sequence<32>{});
+        std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
 template <typename FloatT, typename PackBackendTag = backend::Scalar, typename UnpackBackendTag = backend::Scalar,
           typename QuantBackendTag = backend::Scalar, typename DequantBackendTag = backend::Scalar>
 const StagedPipelineFunctions<FloatT>* select_staged_pipeline(const u8 bit_width, const u32 block_bytes) noexcept {
-    switch (block_bytes) {
-        case 64:
-            return select_pipeline_width<FloatT, 64, PackBackendTag, UnpackBackendTag, QuantBackendTag, DequantBackendTag>(bit_width);
-        case 128:
-            return select_pipeline_width<FloatT, 128, PackBackendTag, UnpackBackendTag, QuantBackendTag, DequantBackendTag>(bit_width);
-        case 256:
-            return select_pipeline_width<FloatT, 256, PackBackendTag, UnpackBackendTag, QuantBackendTag, DequantBackendTag>(bit_width);
-        case 512:
-            return select_pipeline_width<FloatT, 512, PackBackendTag, UnpackBackendTag, QuantBackendTag, DequantBackendTag>(bit_width);
-        case 1024:
-            return select_pipeline_width<FloatT, 1024, PackBackendTag, UnpackBackendTag, QuantBackendTag, DequantBackendTag>(bit_width);
-        default:
-            return nullptr;
-    }
+    const std::size_t index = pernix::detail::block_size_index(block_bytes);
+    if (index >= pernix::detail::supported_block_size_count) return nullptr;
+    static constexpr auto selectors = pernix::detail::make_compile_time_table<pernix::detail::supported_block_size_count>(
+        []<std::size_t Index> {
+            return &select_pipeline_width<FloatT, pernix::detail::block_size_from_index(Index), PackBackendTag,
+                                          UnpackBackendTag, QuantBackendTag, DequantBackendTag>;
+        });
+    return selectors[index](bit_width);
 }
 }  // namespace pernix::benchmarks::pipeline_support
 

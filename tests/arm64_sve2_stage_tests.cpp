@@ -34,7 +34,7 @@ using pernix::detail::RawPackedValue;
 using pernix::detail::SignedQuantizedValue;
 using pernix::internal::dispatch_registry::StageBackend;
 
-constexpr std::array<std::size_t, 5> kBlockSizes{64, 128, 256, 512, 1024};
+constexpr const auto& kBlockSizes = pernix::detail::supported_block_sizes;
 
 u32 make_raw_value(const std::size_t index) {
     switch (index % 8U) {

@@ -14,7 +14,7 @@
 namespace {
 using namespace pernix;
 
-constexpr std::array<u32, 5> kBlockSizes{64, 128, 256, 512, 1024};
+constexpr const auto& kBlockSizes = pernix::detail::supported_block_sizes;
 
 bool stage_available(const StageBackend backend) {
     const auto* descriptor = internal::dispatch_registry::find_stage_backend(backend);

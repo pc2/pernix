@@ -3,6 +3,7 @@
 
 #include <pernix/compat.h>
 #include <pernix/detail/codec_contract.hpp>
+#include <pernix/detail/layout.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -17,18 +18,18 @@ using RawPackedValue         = u32;
 
 template <unsigned Bits>
 constexpr RawPackedValue bit_mask() noexcept {
-    static_assert(Bits >= 1 && Bits <= 32, "PERNIX supports bit widths 1 through 32");
+    static_assert(Bits >= min_bit_width && Bits <= max_bit_width, "PERNIX supports bit widths 1 through 32");
     return static_cast<RawPackedValue>(codec_contract::raw_mask(Bits));
 }
 
 template <unsigned Bits>
 constexpr SignedQuantizedValue sign_extend(const RawPackedValue value) noexcept {
-    static_assert(Bits >= 1 && Bits <= 32, "PERNIX supports bit widths 1 through 32");
+    static_assert(Bits >= min_bit_width && Bits <= max_bit_width, "PERNIX supports bit widths 1 through 32");
     return static_cast<SignedQuantizedValue>(codec_contract::sign_extend(value, Bits));
 }
 
 template <unsigned Bits, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_floating_point_v<FloatT>)
 inline SignedQuantizedValue quantize_scalar(const FloatT input, const FloatT inverse_scale) noexcept {
     constexpr i64 minimum = codec_contract::signed_minimum(Bits);
     constexpr i64 maximum = codec_contract::signed_maximum(Bits);

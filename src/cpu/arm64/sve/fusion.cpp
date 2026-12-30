@@ -228,7 +228,7 @@ void decompress_blocks(const u8* input, const FloatT scale, FloatT* output,
 template <typename FloatT, unsigned Bits>
 pernix_status dispatch_compress_bits(const u32 block_bytes, const FloatT* input,
                                      const FloatT inverse_scale, u8* output, const u32 blocks) noexcept {
-    if (block_bytes != 64U && block_bytes != 128U && block_bytes != 256U && block_bytes != 512U && block_bytes != 1024U)
+    if (!pernix::detail::is_valid_block_size(block_bytes))
         return PERNIX_STATUS_INVALID_ARGUMENT;
     compress_blocks<Bits>(input, inverse_scale, output, blocks, block_bytes);
     return PERNIX_STATUS_OK;
@@ -255,7 +255,7 @@ pernix_status compress_width(const u8 bits, const u32 block_bytes, const FloatT*
 template <typename FloatT, unsigned Bits>
 pernix_status dispatch_decompress_bits(const u32 block_bytes, const u8* input, const FloatT scale,
                                        FloatT* output, const u32 blocks, const bool sign_values) noexcept {
-    if (block_bytes != 64U && block_bytes != 128U && block_bytes != 256U && block_bytes != 512U && block_bytes != 1024U)
+    if (!pernix::detail::is_valid_block_size(block_bytes))
         return PERNIX_STATUS_INVALID_ARGUMENT;
     decompress_blocks<Bits>(input, scale, output, blocks, block_bytes, sign_values);
     return PERNIX_STATUS_OK;

@@ -58,7 +58,7 @@ bool available(Execution& execution) {
     return pernix::cuda::device_count(count).ok() && count > 0 && pernix::cuda::current_execution(execution).ok();
 }
 
-constexpr std::array<unsigned, 5> block_sizes{64, 128, 256, 512, 1024};
+constexpr const auto& block_sizes = pernix::detail::supported_block_sizes;
 constexpr std::array<RoundingMode, 4> rounding_modes{
     RoundingMode::NearestEven, RoundingMode::Downward, RoundingMode::Upward, RoundingMode::TowardZero};
 

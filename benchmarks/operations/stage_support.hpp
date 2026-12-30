@@ -204,107 +204,97 @@ pernix_status unpack_parallel_api(const std::span<const u8> input, const std::sp
 template <typename FloatT, typename BackendTag = backend::Scalar, std::size_t... Indices>
 constexpr auto make_quantize_table(std::index_sequence<Indices...>) {
     return std::array<UnaryFloatStage<FloatT>, sizeof...(Indices)>{
-        UnaryFloatStage<FloatT>{&quantize_kernel<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
-                                &quantize_api<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
-                                &quantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, execution::OpenMP, BackendTag>,
-                                &quantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, execution::Sequential, BackendTag>}...};
+        UnaryFloatStage<FloatT>{&quantize_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, BackendTag>,
+                                &quantize_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, BackendTag>,
+                                &quantize_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, execution::OpenMP, BackendTag>,
+                                &quantize_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, execution::Sequential, BackendTag>}...};
 }
 
 template <typename FloatT, typename BackendTag = backend::Scalar>
 const UnaryFloatStage<FloatT>* select_quantize(const u8 bit_width) noexcept {
-    static constexpr auto table = make_quantize_table<FloatT, BackendTag>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_quantize_table<FloatT, BackendTag>(
+        std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
 template <typename FloatT, typename BackendTag = backend::Scalar, std::size_t... Indices>
 constexpr auto make_dequantize_table(std::index_sequence<Indices...>) {
     return std::array<DequantizeStages<FloatT>, sizeof...(Indices)>{
-        DequantizeStages<FloatT>{&dequantize_signed_kernel<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
-                                 &dequantize_signed_api<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
-                                 &dequantize_unsigned_kernel<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
-                                 &dequantize_unsigned_api<static_cast<unsigned>(Indices + 1U), FloatT, BackendTag>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::SignedQuantizedValue, execution::OpenMP, BackendTag>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::RawPackedValue, execution::OpenMP, BackendTag>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::SignedQuantizedValue, execution::Sequential, BackendTag>,
-                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + 1U), FloatT, detail::RawPackedValue, execution::Sequential, BackendTag>}...};
+        DequantizeStages<FloatT>{&dequantize_signed_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, BackendTag>,
+                                 &dequantize_signed_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, BackendTag>,
+                                 &dequantize_unsigned_kernel<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, BackendTag>,
+                                 &dequantize_unsigned_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, detail::SignedQuantizedValue, execution::OpenMP, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, detail::RawPackedValue, execution::OpenMP, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, detail::SignedQuantizedValue, execution::Sequential, BackendTag>,
+                                 &dequantize_parallel_api<static_cast<unsigned>(Indices + pernix::detail::min_bit_width), FloatT, detail::RawPackedValue, execution::Sequential, BackendTag>}...};
 }
 
 template <typename FloatT, typename BackendTag = backend::Scalar>
 const DequantizeStages<FloatT>* select_dequantize(const u8 bit_width) noexcept {
-    static constexpr auto table = make_dequantize_table<FloatT, BackendTag>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_dequantize_table<FloatT, BackendTag>(
+        std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
 template <typename BackendTag, typename IntegerT, usize BlockBytes, std::size_t... Indices>
 constexpr auto make_pack_table(std::index_sequence<Indices...>) {
     return std::array<PackStages<IntegerT>, sizeof...(Indices)>{
-        PackStages<IntegerT>{&pack_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_blocks_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_blocks_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT>,
-                             &pack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT,
+        PackStages<IntegerT>{&pack_kernel<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, IntegerT>,
+                             &pack_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, IntegerT>,
+                             &pack_blocks_kernel<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, IntegerT>,
+                             &pack_blocks_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, IntegerT>,
+                             &pack_parallel_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, IntegerT,
                                                 execution::OpenMP>,
-                             &pack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, IntegerT,
+                             &pack_parallel_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, IntegerT,
                                                 execution::Sequential>}...};
 }
 
 template <typename BackendTag, typename IntegerT, usize BlockBytes>
 const PackStages<IntegerT>* select_pack_width(const u8 bit_width) noexcept {
-    static constexpr auto table = make_pack_table<BackendTag, IntegerT, BlockBytes>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_pack_table<BackendTag, IntegerT, BlockBytes>(
+        std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
 template <typename BackendTag, usize BlockBytes, std::size_t... Indices>
 constexpr auto make_unpack_table(std::index_sequence<Indices...>) {
     return std::array<UnpackStages, sizeof...(Indices)>{
-        UnpackStages{&unpack_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_blocks_kernel<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_blocks_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes>,
-                     &unpack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, execution::OpenMP>,
-                     &unpack_parallel_api<BackendTag, static_cast<unsigned>(Indices + 1U), BlockBytes, execution::Sequential>}...};
+        UnpackStages{&unpack_kernel<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes>,
+                     &unpack_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes>,
+                     &unpack_blocks_kernel<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes>,
+                     &unpack_blocks_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes>,
+                     &unpack_parallel_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, execution::OpenMP>,
+                     &unpack_parallel_api<BackendTag, static_cast<unsigned>(Indices + pernix::detail::min_bit_width), BlockBytes, execution::Sequential>}...};
 }
 
 template <typename BackendTag, usize BlockBytes>
 const UnpackStages* select_unpack_width(const u8 bit_width) noexcept {
-    static constexpr auto table = make_unpack_table<BackendTag, BlockBytes>(std::make_index_sequence<32>{});
+    static constexpr auto table = make_unpack_table<BackendTag, BlockBytes>(
+        std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
     return bit_width >= 1 && bit_width <= table.size() ? &table[bit_width - 1U] : nullptr;
 }
 
 template <typename BackendTag, typename IntegerT>
 const PackStages<IntegerT>* select_pack(const u8 bit_width, const u32 block_bytes) noexcept {
-    switch (block_bytes) {
-        case 64:
-            return select_pack_width<BackendTag, IntegerT, 64>(bit_width);
-        case 128:
-            return select_pack_width<BackendTag, IntegerT, 128>(bit_width);
-        case 256:
-            return select_pack_width<BackendTag, IntegerT, 256>(bit_width);
-        case 512:
-            return select_pack_width<BackendTag, IntegerT, 512>(bit_width);
-        case 1024:
-            return select_pack_width<BackendTag, IntegerT, 1024>(bit_width);
-        default:
-            return nullptr;
-    }
+    const std::size_t index = pernix::detail::block_size_index(block_bytes);
+    if (index >= pernix::detail::supported_block_size_count) return nullptr;
+    static constexpr auto selectors = pernix::detail::make_compile_time_table<pernix::detail::supported_block_size_count>(
+        []<std::size_t Index> {
+            return &select_pack_width<BackendTag, IntegerT, pernix::detail::block_size_from_index(Index)>;
+        });
+    return selectors[index](bit_width);
 }
 
 template <typename BackendTag>
 inline const UnpackStages* select_unpack(const u8 bit_width, const u32 block_bytes) noexcept {
-    switch (block_bytes) {
-        case 64:
-            return select_unpack_width<BackendTag, 64>(bit_width);
-        case 128:
-            return select_unpack_width<BackendTag, 128>(bit_width);
-        case 256:
-            return select_unpack_width<BackendTag, 256>(bit_width);
-        case 512:
-            return select_unpack_width<BackendTag, 512>(bit_width);
-        case 1024:
-            return select_unpack_width<BackendTag, 1024>(bit_width);
-        default:
-            return nullptr;
-    }
+    const std::size_t index = pernix::detail::block_size_index(block_bytes);
+    if (index >= pernix::detail::supported_block_size_count) return nullptr;
+    static constexpr auto selectors = pernix::detail::make_compile_time_table<pernix::detail::supported_block_size_count>(
+        []<std::size_t Index> {
+            return &select_unpack_width<BackendTag, pernix::detail::block_size_from_index(Index)>;
+        });
+    return selectors[index](bit_width);
 }
 
 template <typename SingleCall, typename RangeCall, typename ParallelApiCall>

@@ -46,7 +46,7 @@ struct RuntimeQuantizer {
 
 template <unsigned Bits, typename FloatT>
 struct Quantizer {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= pernix::detail::min_bit_width && Bits <= pernix::detail::max_bit_width);
     static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
 
     [[nodiscard]] static Status enqueue(DeviceSpan<const FloatT> input, FloatT inverse_scale,
@@ -90,7 +90,7 @@ struct Dequantizer {
 
 template <unsigned Bits, unsigned BlockBytes, typename IntegerT>
 struct Packer {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= pernix::detail::min_bit_width && Bits <= pernix::detail::max_bit_width);
     static_assert(detail::valid_block_bytes(BlockBytes));
     static_assert(std::is_same_v<IntegerT, std::int32_t> || std::is_same_v<IntegerT, std::uint32_t>);
 
@@ -131,7 +131,7 @@ struct RuntimePacker {
 
 template <unsigned Bits, unsigned BlockBytes>
 struct Unpacker {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= pernix::detail::min_bit_width && Bits <= pernix::detail::max_bit_width);
     static_assert(detail::valid_block_bytes(BlockBytes));
 
     [[nodiscard]] static Status enqueue(DeviceSpan<const std::uint8_t> input, DeviceSpan<std::uint32_t> output,

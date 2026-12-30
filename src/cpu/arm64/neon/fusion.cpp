@@ -127,12 +127,9 @@ void decompress_blocks(const u8* input, const FloatT scale, FloatT* output,
 template <typename FloatT, unsigned Bits>
 pernix_status dispatch_compress_bits(const u32 block_bytes, const FloatT* input,
                                      const FloatT inverse_scale, u8* output, const u32 blocks) noexcept {
-    switch (block_bytes) {
-        case 64: case 128: case 256: case 512: case 1024:
-            compress_blocks<Bits>(input, inverse_scale, output, blocks, block_bytes);
-            return PERNIX_STATUS_OK;
-        default: return PERNIX_STATUS_INVALID_ARGUMENT;
-    }
+    if (!detail::is_valid_block_size(block_bytes)) return PERNIX_STATUS_INVALID_ARGUMENT;
+    compress_blocks<Bits>(input, inverse_scale, output, blocks, block_bytes);
+    return PERNIX_STATUS_OK;
 }
 
 template <typename FloatT>
@@ -156,12 +153,9 @@ pernix_status compress_width(const u8 bits, const u32 block_bytes, const FloatT*
 template <typename FloatT, unsigned Bits>
 pernix_status dispatch_decompress_bits(const u32 block_bytes, const u8* input, const FloatT scale,
                                        FloatT* output, const u32 blocks, const bool sign_values) noexcept {
-    switch (block_bytes) {
-        case 64: case 128: case 256: case 512: case 1024:
-            decompress_blocks<Bits>(input, scale, output, blocks, block_bytes, sign_values);
-            return PERNIX_STATUS_OK;
-        default: return PERNIX_STATUS_INVALID_ARGUMENT;
-    }
+    if (!detail::is_valid_block_size(block_bytes)) return PERNIX_STATUS_INVALID_ARGUMENT;
+    decompress_blocks<Bits>(input, scale, output, blocks, block_bytes, sign_values);
+    return PERNIX_STATUS_OK;
 }
 
 template <typename FloatT>

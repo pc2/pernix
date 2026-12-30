@@ -102,9 +102,8 @@ struct Context {
                     const std::uint64_t seed = 0x5045524e4958ULL,
                     const validation::Distribution distribution = validation::Distribution::Uniform,
                     const bool requested_single_codec_block = false) {
-        if (requested_bits == 0 || requested_bits > 32 ||
-            (requested_block_bytes != 64 && requested_block_bytes != 128 && requested_block_bytes != 256 &&
-             requested_block_bytes != 512 && requested_block_bytes != 1024) || requested_codec_block_count == 0) return false;
+        if (requested_bits == 0 || requested_bits > 32 || !pernix::detail::is_valid_block_size(requested_block_bytes) ||
+            requested_codec_block_count == 0) return false;
         bits = requested_bits;
         block_bytes = requested_block_bytes;
         codec_block_count = requested_codec_block_count;

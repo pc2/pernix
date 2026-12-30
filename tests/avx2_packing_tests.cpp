@@ -210,14 +210,14 @@ void verify_avx2_guard_page_widths(std::index_sequence<WidthIndices...>) {
 
 template <std::size_t... BlockIndices>
 void verify_avx2_guard_page_matrix(std::index_sequence<BlockIndices...>) {
-    constexpr std::array<std::size_t, 5> block_sizes{64, 128, 256, 512, 1024};
+    constexpr const auto& block_sizes = pernix::detail::supported_block_sizes;
     (verify_avx2_guard_page_widths<block_sizes[BlockIndices]>(std::make_index_sequence<32>{}), ...);
 }
 #endif
 
 template <std::size_t... BlockIndices>
 void verify_avx2_matrix(std::index_sequence<BlockIndices...>) {
-    constexpr std::array<std::size_t, 5> block_sizes{64, 128, 256, 512, 1024};
+    constexpr const auto& block_sizes = pernix::detail::supported_block_sizes;
     (verify_avx2_widths<block_sizes[BlockIndices]>(std::make_index_sequence<32>{}), ...);
 }
 

@@ -17,7 +17,7 @@
 namespace pernix {
 template <typename BackendTag, unsigned Bits, typename FloatT = f32>
 class Quantizer {
-    static_assert(Bits >= 1 && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
+    static_assert(Bits >= detail::min_bit_width && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
     static_assert(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>, "PERNIX supports f32 and f64 values");
 
 public:
@@ -47,7 +47,7 @@ public:
 
 template <typename BackendTag, unsigned Bits, typename FloatT = f32>
 class Dequantizer {
-    static_assert(Bits >= 1 && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
+    static_assert(Bits >= detail::min_bit_width && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
     static_assert(std::is_same_v<FloatT, f32> || std::is_same_v<FloatT, f64>, "PERNIX supports f32 and f64 values");
 
 public:
@@ -79,8 +79,8 @@ public:
 template <typename BackendTag, unsigned Bits, usize BlockBytes = detail::fixed_block_size,
           typename IntegerT = detail::RawPackedValue>
 class Packer {
-    static_assert(Bits >= 1 && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
-    static_assert(detail::is_valid_block_size(static_cast<u32>(BlockBytes)), "unsupported PERNIX block size");
+    static_assert(Bits >= detail::min_bit_width && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
+    static_assert(detail::is_valid_block_size(BlockBytes), "unsupported PERNIX block size");
     static_assert(std::is_same_v<IntegerT, detail::SignedQuantizedValue> || std::is_same_v<IntegerT, detail::RawPackedValue>,
                   "PERNIX packing accepts signed quantized values or raw uint32 values");
 
@@ -124,8 +124,8 @@ public:
 
 template <typename BackendTag, unsigned Bits, usize BlockBytes = detail::fixed_block_size>
 class Unpacker {
-    static_assert(Bits >= 1 && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
-    static_assert(detail::is_valid_block_size(static_cast<u32>(BlockBytes)), "unsupported PERNIX block size");
+    static_assert(Bits >= detail::min_bit_width && Bits <= detail::max_bit_width, "PERNIX supports bit widths 1 through 32");
+    static_assert(detail::is_valid_block_size(BlockBytes), "unsupported PERNIX block size");
 
 public:
     using value_type  = detail::RawPackedValue;

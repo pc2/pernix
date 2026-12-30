@@ -13,6 +13,8 @@
 
 namespace pernix::internal {
 namespace dispatch_registry {
+using pernix::detail::block_size_bit;
+
 using SelectBlockF32            = Kernel<KernelBlockF32Func> (*)(u8, u32);
 using SelectBlocksF32           = Kernel<KernelBlocksF32Func> (*)(u8, u32);
 using SelectBlockF64            = Kernel<KernelBlockF64Func> (*)(u8, u32);
@@ -73,11 +75,11 @@ struct CapabilitySet {
 struct CodecCapabilities {
     CapabilitySet common;
     u16 operations_and_types;
-    std::array<u16, 33> compression_block_sizes_by_width;
-    std::array<u16, 33> decompression_block_sizes_by_width;
+    std::array<u16, pernix::detail::bit_width_table_size> compression_block_sizes_by_width;
+    std::array<u16, pernix::detail::bit_width_table_size> decompression_block_sizes_by_width;
 };
 
-inline constexpr u16 kSupportedBlockSizeMask = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U) | (1U << 4U);
+inline constexpr u16 kSupportedBlockSizeMask = pernix::detail::supported_block_size_mask;
 inline constexpr u16 kCodecCapabilities      = CapabilityF32 | CapabilityF64 | CapabilityCompression | CapabilityDecompression |
                                           CapabilityBatch | CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
 inline constexpr u16 kScalarCodecCapabilities = kCodecCapabilities | CapabilityQuantization | CapabilityDequantization |
@@ -85,29 +87,12 @@ inline constexpr u16 kScalarCodecCapabilities = kCodecCapabilities | CapabilityQ
 inline constexpr u16 kDecompressionCapabilities = CapabilityF32 | CapabilityF64 | CapabilityDecompression | CapabilityBatch |
                                                   CapabilitySignedValues | CapabilityUnsignedValues | CapabilityThreadSafe;
 
-constexpr std::array<u16, 33> all_width_block_masks(const u16 block_mask) noexcept {
-    std::array<u16, 33> masks{};
+constexpr std::array<u16, pernix::detail::bit_width_table_size> all_width_block_masks(const u16 block_mask) noexcept {
+    std::array<u16, pernix::detail::bit_width_table_size> masks{};
     for (usize bits = 1; bits < masks.size(); ++bits) {
         masks[bits] = block_mask;
     }
     return masks;
-}
-
-constexpr u16 block_size_bit(const u32 block_size) noexcept {
-    switch (block_size) {
-        case 64:
-            return 1U << 0U;
-        case 128:
-            return 1U << 1U;
-        case 256:
-            return 1U << 2U;
-        case 512:
-            return 1U << 3U;
-        case 1024:
-            return 1U << 4U;
-        default:
-            return 0;
-    }
 }
 
 constexpr bool avx2_compression_store_fits(const u8 bit_width, const u32 block_size) noexcept {
@@ -130,7 +115,7 @@ constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const
     if (backend == Backend::X86Avx2) {
         for (u8 bits = 1; bits <= 24; ++bits) {
             u16 supported_blocks = 0;
-            for (const u32 block_size : {64U, 128U, 256U, 512U, 1024U}) {
+            for (const u32 block_size : pernix::detail::supported_block_sizes) {
                 if (avx2_compression_store_fits(bits, block_size)) {
                     supported_blocks |= block_size_bit(block_size);
                 }
@@ -138,7 +123,7 @@ constexpr CodecCapabilities make_codec_capabilities(const Backend backend, const
             compress_masks[bits] = supported_blocks;
         }
     }
-    const u8 maximum_width = backend == Backend::Fallback ? 32 : 24;
+    const u8 maximum_width = backend == Backend::Fallback ? pernix::detail::max_bit_width : 24;
     CapabilitySet common{required_cpu_features, true, 1, maximum_width, kSupportedBlockSizeMask, true,
                          (operations_and_types & CapabilityThreadSafe) != 0};
     if (backend != Backend::Fallback) common.numerical_contract = NumericalContract::LegacyUnspecified;

@@ -82,7 +82,7 @@ inline void pack_eight_u24(const std::array<u32, 8>& values, const std::span<u8>
 
 template <unsigned Bits, bool Checked = true>
 class BitWriter {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= min_bit_width && Bits <= max_bit_width);
 
 public:
     explicit BitWriter(const std::span<u8> output) noexcept : output_(output) {}
@@ -151,7 +151,7 @@ private:
 
 template <unsigned Bits, bool Checked = true>
 class BitReader {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= min_bit_width && Bits <= max_bit_width);
 
 public:
     explicit BitReader(const std::span<const u8> input) noexcept : input_(input) {}
@@ -203,7 +203,7 @@ private:
 };
 
 template <unsigned Bits, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_floating_point_v<FloatT>)
 void quantize_unchecked(const std::span<const FloatT> input, const FloatT inverse_scale,
                         const std::span<SignedQuantizedValue> output) noexcept {
     for (usize index = 0; index < input.size(); ++index) {
@@ -212,7 +212,7 @@ void quantize_unchecked(const std::span<const FloatT> input, const FloatT invers
 }
 
 template <unsigned Bits, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_floating_point_v<FloatT>)
 pernix_status quantize(const std::span<const FloatT> input, const FloatT inverse_scale,
                        const std::span<SignedQuantizedValue> output) noexcept {
     if (!is_valid_scale(inverse_scale) || output.size() < input.size()) {
@@ -223,7 +223,7 @@ pernix_status quantize(const std::span<const FloatT> input, const FloatT inverse
 }
 
 template <unsigned Bits, typename IntegerT, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_integral_v<IntegerT> && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_integral_v<IntegerT> && std::is_floating_point_v<FloatT>)
 void dequantize_unchecked(const std::span<const IntegerT> input, const FloatT scale, const std::span<FloatT> output) noexcept {
     for (usize index = 0; index < input.size(); ++index) {
         output[index] = dequantize_scalar(input[index], scale);
@@ -231,7 +231,7 @@ void dequantize_unchecked(const std::span<const IntegerT> input, const FloatT sc
 }
 
 template <unsigned Bits, typename IntegerT, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_integral_v<IntegerT> && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_integral_v<IntegerT> && std::is_floating_point_v<FloatT>)
 pernix_status dequantize(const std::span<const IntegerT> input, const FloatT scale, const std::span<FloatT> output) noexcept {
     if (!is_valid_scale(scale) || output.size() < input.size()) {
         return PERNIX_STATUS_INVALID_ARGUMENT;
@@ -241,7 +241,7 @@ pernix_status dequantize(const std::span<const IntegerT> input, const FloatT sca
 }
 
 template <unsigned Bits, typename IntegerT>
-    requires((Bits >= 1 && Bits <= 32) &&
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) &&
              (std::is_same_v<IntegerT, SignedQuantizedValue> || std::is_same_v<IntegerT, RawPackedValue>))
 bool pack_values(const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
     BitWriter<Bits> writer(output);
@@ -254,7 +254,7 @@ bool pack_values(const std::span<const IntegerT> input, const std::span<u8> outp
 }
 
 template <unsigned Bits, typename IntegerT>
-    requires((Bits >= 1 && Bits <= 32) &&
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) &&
              (std::is_same_v<IntegerT, SignedQuantizedValue> || std::is_same_v<IntegerT, RawPackedValue>))
 void pack_values_unchecked(const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
     if constexpr (Bits == 4) {
@@ -336,14 +336,14 @@ void unpack_values_unchecked(const std::span<const u8> input, const std::span<Ra
 }
 
 template <unsigned Bits, std::size_t BlockBytes>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes))
 void unpack_block_values_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
     unpack_values_unchecked<Bits>(input.first(Layout::bytes), output.first(Layout::values));
 }
 
 template <unsigned Bits, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_floating_point_v<FloatT>)
 void compress_block_unchecked(const std::span<const FloatT> input, const FloatT inverse_scale, const std::span<u8> output) noexcept {
     if constexpr (Bits == 4) {
         for (usize index = 0; index < input.size(); index += 2U) {
@@ -397,7 +397,7 @@ void compress_block_unchecked(const std::span<const FloatT> input, const FloatT 
 }
 
 template <unsigned Bits, bool Signed, typename FloatT>
-    requires((Bits >= 1 && Bits <= 32) && std::is_floating_point_v<FloatT>)
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && std::is_floating_point_v<FloatT>)
 void decompress_block_unchecked(const std::span<const u8> input, const FloatT scale, const std::span<FloatT> output) noexcept {
     if constexpr (Bits == 4) {
         for (usize index = 0; index < input.size(); ++index) {
@@ -436,7 +436,7 @@ void decompress_block_unchecked(const std::span<const u8> input, const FloatT sc
 }
 
 template <unsigned Bits, std::size_t BlockBytes, typename IntegerT>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)) &&
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes) &&
              (std::is_same_v<IntegerT, SignedQuantizedValue> || std::is_same_v<IntegerT, RawPackedValue>))
 pernix_status pack_block(const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
@@ -448,7 +448,7 @@ pernix_status pack_block(const std::span<const IntegerT> input, const std::span<
 }
 
 template <unsigned Bits, std::size_t BlockBytes, typename IntegerT>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)) &&
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes) &&
              (std::is_same_v<IntegerT, SignedQuantizedValue> || std::is_same_v<IntegerT, RawPackedValue>))
 void pack_block_unchecked(const std::span<const IntegerT> input, const std::span<u8> output) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
@@ -456,7 +456,7 @@ void pack_block_unchecked(const std::span<const IntegerT> input, const std::span
 }
 
 template <unsigned Bits, std::size_t BlockBytes>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes))
 pernix_status unpack_block(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
     if (input.size() < Layout::bytes || output.size() < Layout::values) {
@@ -467,14 +467,14 @@ pernix_status unpack_block(const std::span<const u8> input, const std::span<RawP
 }
 
 template <unsigned Bits, std::size_t BlockBytes>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes))
 void unpack_block_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
     unpack_block_values_unchecked<Bits, BlockBytes>(input.first(Layout::bytes), output.first(Layout::values));
 }
 
 template <unsigned Bits, std::size_t BlockBytes, typename IntegerT>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)) &&
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes) &&
              (std::is_same_v<IntegerT, SignedQuantizedValue> || std::is_same_v<IntegerT, RawPackedValue>))
 pernix_status pack_blocks(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
@@ -494,7 +494,7 @@ pernix_status pack_blocks(const std::span<const IntegerT> input, const std::span
 }
 
 template <unsigned Bits, std::size_t BlockBytes, typename IntegerT>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)) &&
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes) &&
              (std::is_same_v<IntegerT, SignedQuantizedValue> || std::is_same_v<IntegerT, RawPackedValue>))
 void pack_blocks_unchecked(const std::span<const IntegerT> input, const std::span<u8> output, const u32 blocks) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
@@ -506,7 +506,7 @@ void pack_blocks_unchecked(const std::span<const IntegerT> input, const std::spa
 }
 
 template <unsigned Bits, std::size_t BlockBytes>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes))
 pernix_status unpack_blocks(const std::span<const u8> input, const std::span<RawPackedValue> output, const u32 blocks) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
     usize required_values = 0;
@@ -526,7 +526,7 @@ pernix_status unpack_blocks(const std::span<const u8> input, const std::span<Raw
 }
 
 template <unsigned Bits, std::size_t BlockBytes>
-    requires((Bits >= 1 && Bits <= 32) && is_valid_block_size(static_cast<u32>(BlockBytes)))
+    requires((Bits >= min_bit_width && Bits <= max_bit_width) && is_valid_block_size(BlockBytes))
 void unpack_blocks_unchecked(const std::span<const u8> input, const std::span<RawPackedValue> output, const u32 blocks) noexcept {
     using Layout = BlockLayout<Bits, BlockBytes>;
     for (u32 block = 0; block < blocks; ++block) {

@@ -14,11 +14,12 @@
 namespace pernix::validation {
 template <std::size_t... Indices>
 consteval auto make_framework_bit_widths(std::index_sequence<Indices...>) {
-    return std::array<std::uint8_t, sizeof...(Indices)>{static_cast<std::uint8_t>(Indices + 1U)...};
+    return std::array<std::uint8_t, sizeof...(Indices)>{static_cast<std::uint8_t>(Indices + pernix::detail::min_bit_width)...};
 }
 
-inline constexpr auto kFrameworkBitWidths = make_framework_bit_widths(std::make_index_sequence<32>{});
-inline constexpr std::array<std::uint32_t, 5> kBlockSizes{64, 128, 256, 512, 1024};
+inline constexpr auto kFrameworkBitWidths =
+    make_framework_bit_widths(std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
+inline constexpr const auto& kBlockSizes = pernix::detail::supported_block_sizes;
 
 constexpr bool is_framework_bit_width(const std::uint8_t bit_width) noexcept {
     return bit_width >= 1 && bit_width <= kFrameworkBitWidths.size();
@@ -26,12 +27,13 @@ constexpr bool is_framework_bit_width(const std::uint8_t bit_width) noexcept {
 
 template <typename Callback, std::size_t... Indices>
 constexpr void for_each_framework_bit_width_impl(Callback&& callback, std::index_sequence<Indices...>) {
-    (callback(static_cast<std::uint8_t>(Indices + 1U)), ...);
+    (callback(static_cast<std::uint8_t>(Indices + pernix::detail::min_bit_width)), ...);
 }
 
 template <typename Callback>
 constexpr void for_each_framework_bit_width(Callback&& callback) {
-    for_each_framework_bit_width_impl(std::forward<Callback>(callback), std::make_index_sequence<32>{});
+    for_each_framework_bit_width_impl(std::forward<Callback>(callback),
+                                      std::make_index_sequence<pernix::detail::supported_bit_width_count>{});
 }
 
 inline std::span<const pernix::internal::dispatch_registry::BackendDescriptor> registered_backends() noexcept {

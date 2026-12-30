@@ -69,7 +69,7 @@ using pernix::detail::SignedQuantizedValue;
 using pernix::internal::dispatch_registry::StageBackend;
 
 constexpr std::array<int, 4> kRoundingModes{FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
-constexpr std::array<std::size_t, 5> kBlockSizes{64, 128, 256, 512, 1024};
+constexpr const auto& kBlockSizes = pernix::detail::supported_block_sizes;
 
 struct RoundingGuard {
     int saved = std::fegetround();

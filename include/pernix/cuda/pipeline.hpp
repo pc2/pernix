@@ -185,7 +185,7 @@ struct RuntimePipeline {
 
 template <unsigned Bits, unsigned BlockBytes, typename FloatT>
 struct StagedPipeline {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= pernix::detail::min_bit_width && Bits <= pernix::detail::max_bit_width);
     static_assert(detail::valid_block_bytes(BlockBytes));
     static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
 
@@ -271,7 +271,7 @@ struct StagedPipeline {
 
 template <unsigned Bits, unsigned BlockBytes, typename FloatT>
 struct FusedPipeline {
-    static_assert(Bits >= 1 && Bits <= 32);
+    static_assert(Bits >= pernix::detail::min_bit_width && Bits <= pernix::detail::max_bit_width);
     static_assert(detail::valid_block_bytes(BlockBytes));
     static_assert(std::is_same_v<FloatT, float> || std::is_same_v<FloatT, double>);
 

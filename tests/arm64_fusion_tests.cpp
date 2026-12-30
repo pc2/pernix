@@ -35,7 +35,7 @@ TEST(Arm64FusionTest, RequiresAArch64) { GTEST_SKIP() << "ARM64 fusion tests req
 
 namespace {
 using namespace pernix::internal::dispatch_registry;
-constexpr std::array<u32, 5> kBlockSizes{64, 128, 256, 512, 1024};
+constexpr const auto& kBlockSizes = pernix::detail::supported_block_sizes;
 
 #if defined(__linux__)
 class GuardedRegion {

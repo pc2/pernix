@@ -2,7 +2,7 @@
 
 This directory is the source of truth for the repository-wide cleanup plan. It records the tracked baseline at `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e` and contains findings only. No production implementation was changed during Goal 01.
 
-Goal 02 implemented the first scoped cleanup. Its source changes and historical measurements are recorded in [Cleanup Goal 02](reports/goal-02.md); the Goal 01 baseline remains unchanged. The follow-up [Cleanup Goal 02b](reports/goal-02b.md) adds a reproducible header-only regression benchmark and isolates the main regression to the geometry revision. CT-002 is still awaiting native performance validation because focused Clang cases remain near or above the 3% trigger on the available KVM host. Goal 03 is not ready to start.
+Goal 02 implemented the first scoped cleanup. Its source changes and historical measurements are recorded in [Cleanup Goal 02](reports/goal-02.md); the Goal 01 baseline remains unchanged. [Cleanup Goal 02b](reports/goal-02b.md) adds a reproducible header-only regression benchmark and isolates the main regression to the geometry revision. The [Goal 02c report](reports/goal-02c.md) records that native hardware is unavailable here and prepares the PC2 Slurm acceptance run. CT-002 remains awaiting native performance validation, and Goal 03 is not ready to start.
 
 ## Read order
 

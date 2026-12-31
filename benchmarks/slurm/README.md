@@ -72,7 +72,10 @@ git fetch origin dev/modernization
 git switch dev/modernization
 git pull --ff-only
 
-PERNIX_COMPILER=gcc PERNIX_MATRIX=initial sbatch --export=ALL \
+PERNIX_RESULT_ROOT="${PERNIX_RESULT_ROOT:-$HOME/.cache/pernix/goal02c}"
+mkdir -p "$PERNIX_RESULT_ROOT/slurm"
+PERNIX_COMPILER=gcc PERNIX_MATRIX=initial PERNIX_RESULT_ROOT="$PERNIX_RESULT_ROOT" \
+  sbatch --export=ALL --output="$PERNIX_RESULT_ROOT/slurm/pernix-ho-%j.out" \
   benchmarks/slurm/header-only-regression.sbatch
 ```
 

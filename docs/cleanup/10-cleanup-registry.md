@@ -2,9 +2,9 @@
 
 Baseline: `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`. The canonical, machine-readable registry is [`findings.json`](findings.json); it contains exact locations, evidence, status, priority, risk, expected benefit and required validation. This page is an index only.
 
-Status `open` means the finding needs implementation or a deliberate decision. Status `retained` records a justified runtime mechanism or a compile-time mechanism intentionally kept. Status `implemented` means the proposed change landed; consult `validation_status` for its evidence level. CT-002 is implemented but awaits native header-only throughput validation. The reproducible follow-up benchmark, revision isolation and current candidate results are documented in [Cleanup Goal 02b](reports/goal-02b.md). Confidence is `confirmed` for source-observed behavior and `candidate` where design/performance evidence is still required.
+Status `open` means the finding needs implementation or a deliberate decision. Status `retained` records a justified runtime mechanism or a compile-time mechanism intentionally kept. Status `implemented` means the proposed change landed; consult `validation_status` for its evidence level. CT-002 is implemented but awaits native header-only throughput validation. Goal 02b records the reproducible benchmark and revision isolation; [Goal 02c](reports/goal-02c.md) records the unavailable native environment and the prepared Slurm run. Confidence is `confirmed` for source-observed behavior and `candidate` where design/performance evidence is still required.
 
-After Goal 02 and Goal 02b: **27 findings — 16 open, 9 retained, 2 implemented**. Goal 02 implementation details are in [reports/goal-02.md](reports/goal-02.md); its performance follow-up is in [reports/goal-02b.md](reports/goal-02b.md).
+After Goal 02, Goal 02b and the blocked Goal 02c preparation: **27 findings — 16 open, 9 retained, 2 implemented**. See [Goal 02](reports/goal-02.md), [Goal 02b](reports/goal-02b.md), and [Goal 02c](reports/goal-02c.md).
 
 | ID | Category | Finding | Status | Priority |
 |---|---|---|---|---|

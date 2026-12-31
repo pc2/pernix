@@ -317,11 +317,15 @@
         "Commit isolation found quantize +31.66% and compression +20.69% already at geometry commit a10c866; callback commit 6fa4b99 showed +33.76% quantize and +18.59% compression. The callback consolidation did not introduce the large signal.",
         "With the final resolver-path adjustment, full-matrix family medians were GCC: compress +0.32%, quantize -0.12%; Clang: compress +0.14%, quantize -0.51%. A focused 20-pair Clang run still measured decompress +3.63% and width-32 dequantize +4.02%, so acceptance remains open.",
         "The same GCC release shared-library configuration produced identical Goal 02/candidate size and sections; exported symbol-name sets matched at 6,025 symbols.",
-        "Native bare-metal/HPC confirmation was unavailable. KVM hardware counters were blocked; CUDA compilation was unavailable because nvcc was not installed."
+        "Native bare-metal/HPC confirmation was unavailable. KVM hardware counters were blocked; CUDA compilation was unavailable because nvcc was not installed.",
+        "Goal 02c could not access PC2 from the current environment: Slurm clients and a configured Noctua login route were absent. No additional KVM benchmark was run.",
+        "Committed benchmarks/slurm/header-only-regression.sbatch builds separate historical worktrees with one benchmark harness, runs initial/focused/extended paired comparisons, and records compile, consumer, binary-size, ELF-section and export metrics. Shell syntax, ShellCheck and a historical overlay dry run passed; Slurm integration remains untested.",
+        "Native acceptance tooling commits: a88943c7ff6b66feaef59119f3af576b3b592466 and 6e863200a5453f6cdacd3d5fab82fce28d8e13aa. CT-002 remains awaiting performance validation until an authorized physical-node run produces results."
       ],
       "required_validation": ["Header-only and compiled tests", "All widths and block sizes", "Compile time and binary size comparison", "Ensure no dispatch is added to inner loops"],
       "goal_02_commits": ["6fa4b99c53e6a655f56451e61000b82c60c1ab50", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"],
-      "goal_02b_commits": ["93715e148e99b9aa74a280b0545305849bd7c401", "71d4c9f38c4690d39a49d106e54e6b592d7b31f3", "c295503d6002e59fd4da2acb81b4174bdc910a4e", "dac129e63c535e6e76c549c03384429b96b395a0"]
+      "goal_02b_commits": ["93715e148e99b9aa74a280b0545305849bd7c401", "71d4c9f38c4690d39a49d106e54e6b592d7b31f3", "c295503d6002e59fd4da2acb81b4174bdc910a4e", "dac129e63c535e6e76c549c03384429b96b395a0"],
+      "goal_02c_commits": ["a88943c7ff6b66feaef59119f3af576b3b592466", "6e863200a5453f6cdacd3d5fab82fce28d8e13aa"]
     },
     {
       "id": "CT-003",

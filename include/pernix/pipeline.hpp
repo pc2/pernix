@@ -124,7 +124,7 @@ inline pernix_status resolve_runtime_stage_functions(const StageBackend numerica
     if (output == nullptr) return PERNIX_STATUS_INVALID_ARGUMENT;
     if (!is_valid_bit_width(bit_width)) return PERNIX_STATUS_UNSUPPORTED_BIT_WIDTH;
     const usize block_index = block_size_index(block_bytes);
-    if (block_index >= supported_block_size_count) return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
+    if (block_index == supported_block_size_count) [[unlikely]] return PERNIX_STATUS_UNSUPPORTED_BLOCK_SIZE;
     const auto valid_id = [](const StageBackend backend) {
         switch (backend) {
             case StageBackend::Automatic: case StageBackend::Scalar: case StageBackend::X86Bmi2:

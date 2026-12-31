@@ -108,6 +108,10 @@ if [[ "$matrix" == initial && "$pairs" -lt 10 ]]; then
   echo "initial matrix requires at least 10 pairs" >&2
   exit 2
 fi
+if [[ "$matrix" == extended && "$pairs" -lt 10 ]]; then
+  echo "extended matrix requires at least 10 pairs" >&2
+  exit 2
+fi
 if [[ "$matrix" == focused && "$pairs" -lt 20 ]]; then
   echo "focused matrix requires at least 20 pairs" >&2
   exit 2
@@ -151,6 +155,9 @@ fi
   printf 'compiler=%s\nCC=%s\nCXX=%s\n' "$compiler" "$cc" "$cxx"
   printf 'matrix=%s\npairs=%s\nfilter=%s\nmin_time=%s\nseed=%s\n' \
     "$matrix" "$pairs" "$filter" "$min_time" "$seed"
+  printf 'resolve_filter=%s\ncompile_pairs=%s\nperf_counters=%s\n' \
+    "$resolve_filter" "$compile_pairs" "$perf_mode"
+  printf 'module_list=%s\n' "${PERNIX_MODULES:-site-default}"
   printf 'allocated_cpus=%s\nbuild_jobs=%s\n' "$allocated_cpus" "$build_jobs"
 } > "$run_dir/metadata/run.txt"
 "$cc" --version > "$run_dir/metadata/cc-version.txt" 2>&1

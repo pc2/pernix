@@ -1,5 +1,7 @@
 # Cleanup Goal 02
 
+**Follow-up:** The historical measurements below are preserved. [Cleanup Goal 02b](goal-02b.md) adds the permanent header-only benchmark, isolates the main Clang quantize/compression regression to the geometry revision, and records the remaining native-performance gate. Goal 02 performance acceptance remains open pending that evidence.
+
 ## Starting commit
 
 Goal 02 started from `0d6e17fff25925fb903c5ff8e98818380dd9d385` on `dev/modernization`. This is the Goal 01 documentation commit and the working branch matched `origin/dev/modernization` before changes. The original audit baseline remains `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`; its measurements in [01-baseline.md](../01-baseline.md) were not rewritten.

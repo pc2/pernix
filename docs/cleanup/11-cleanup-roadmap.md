@@ -2,17 +2,17 @@
 
 Baseline: `612b12ad33b58b9e5b2a1acdda040baa0d4ef84e`. Goals are ordered by dependency and validation scope. Each implementation goal should update finding status/evidence and remain independently reviewable. The sequence does not authorize public ABI, packed-format, numerical-contract, language-standard or architecture-support changes.
 
-## Goal 02 — Compile-time geometry and callback selection (implemented)
+## Goal 02 — Compile-time geometry and callback selection (implementation complete; performance validation open)
 
 - **Findings:** CT-001, CT-002, LUT-001, LUT-002, LUT-008.
 - **Components:** `detail/layout.hpp`, implementation registry, runtime/header-only stage resolution, pack/unpack table generation.
 - **Objective and benefit:** Establish one constexpr block-size/geometry source and align duplicate scalar callback builders while retaining runtime width choice at the boundary.
-- **Outcome:** CT-001 and CT-002 are implemented. LUT-001 and LUT-008 remain retained and revalidated; LUT-002 remains retained with QEMU functional vector-length evidence and native performance deferred. The full report is [Cleanup Goal 02](reports/goal-02.md).
+- **Outcome:** CT-001 remains implemented and validated. CT-002 is implemented but awaiting native header-only performance validation. LUT-001 and LUT-008 remain retained and revalidated; LUT-002 remains retained with QEMU functional vector-length evidence and native performance deferred. The [Goal 02 report](reports/goal-02.md) preserves the original measurements; [Goal 02b](reports/goal-02b.md) records the reproducible benchmark, revision isolation and follow-up evidence.
 - **Dependencies:** None. Starting and after measurements, test results and limitations are recorded in the Goal 02 report.
 - **Constraints:** C++20 only; no changes to 1–32 widths, five supported block sizes, signatures or packed output.
 - **Correctness:** Full scalar/header-only tests, all widths/block sizes, tails, invalid inputs, numerical edge values, installed header consumer.
 - **Benchmarks:** Compare native scalar throughput, binary/text size, compile time; no runtime lookup in inner loops.
-- **Acceptance:** Implementation and available correctness/build checks passed, but performance acceptance remains open. A temporary native header-only runtime benchmark crossed +3% for compression; the result appears sensitive to code layout and is documented in [Cleanup Goal 02](reports/goal-02.md). CUDA compilation could not run because `nvcc` is unavailable; native SVE performance remains a Goal 06 requirement for any SVE algorithm change. Goal 03 should wait until the default-build header-only signal is resolved or explicitly accepted with evidence.
+- **Acceptance:** Implementation and available correctness/build checks passed, but performance acceptance remains open. Goal 02b isolated the principal quantize/compression signal to the geometry revision; a resolver-path adjustment brings full-matrix medians close to baseline, while focused Clang dequantize/decompress cases still cross or approach +3% on the KVM host. Native confirmation is required. CUDA compilation could not run because `nvcc` is unavailable; native SVE performance remains a Goal 06 requirement for any SVE algorithm change. Goal 03 must wait until the default-build header-only signal is resolved or explicitly accepted with evidence.
 - **Risk:** Medium due header-only template instantiation and broad geometry consumers.
 
 ## Goal 03 — Backend metadata and dispatch ownership

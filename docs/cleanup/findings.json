@@ -300,7 +300,7 @@
       "proposed_solution": "Share table-generation structure where it does not introduce backend dependencies into the public header; preserve a single boundary resolution and specialized callback body.",
       "expected_benefits": ["One table-generation rule", "No repeated width lookup per element", "Reduced risk between header-only and compiled paths"],
       "estimated_lines_removed": null,
-      "performance_impact": "The compiled release benchmark is within threshold, but a temporary native header-only runtime benchmark crossed +3% for compression and quantization; investigate default-build code-layout sensitivity before acceptance.",
+      "performance_impact": "A reproducible header-only benchmark isolates the large Clang quantize/compression signal to the geometry revision. A resolver-path adjustment returns full-matrix family medians near baseline, but focused Clang dequantize/decompress cases still approach or exceed the 3% trigger on KVM; native performance validation is pending.",
       "dependencies": ["CT-001"],
       "validation_status": "awaiting-performance-validation",
       "implementation_summary": "Compiled and header-only scalar callback builders now use the same constexpr index-sequence table generator and canonical dimensions. Runtime selection remains at the resolver boundary; redundant header-only dequantization tables were removed because the scalar implementation is width-independent. Functional validation passed; header-only throughput acceptance remains open.",
@@ -311,10 +311,17 @@
         "Six interleaved exact-final installed C++ consumer compiles measured 3.288 s median before and 3.344 s after (+1.73%).",
         "A temporary no-PERNIX-link Google Benchmark comparison of the header-only runtime dispatcher found +6.91% median complete-compression latency across 15 width/block cases; stage quantize was +32.91%, while pack/unpack/dequantize medians were within +0.35%.",
         "Representative callback instruction sequences matched; a temporary 64-byte function/loop alignment build removed the timing delta, but the project default build does not use those flags.",
-        "Dynamic exports matched between starting and after shared libraries."
+        "Dynamic exports matched between starting and after shared libraries.",
+        "A permanent standalone header-only Google Benchmark runs the actual RuntimePipelineDispatcher, performs independent-oracle preflight, records build/source metadata and emits machine-readable paired statistics without linking libpernix.",
+        "A 10-pair 105-case comparison reproduced the original Clang Goal 02 signal: quantize +33.06% and compress +14.59% family medians. GCC did not show a corresponding quantize/compress median regression.",
+        "Commit isolation found quantize +31.66% and compression +20.69% already at geometry commit a10c866; callback commit 6fa4b99 showed +33.76% quantize and +18.59% compression. The callback consolidation did not introduce the large signal.",
+        "With the final resolver-path adjustment, full-matrix family medians were GCC: compress +0.32%, quantize -0.12%; Clang: compress +0.14%, quantize -0.51%. A focused 20-pair Clang run still measured decompress +3.63% and width-32 dequantize +4.02%, so acceptance remains open.",
+        "The same GCC release shared-library configuration produced identical Goal 02/candidate size and sections; exported symbol-name sets matched at 6,025 symbols.",
+        "Native bare-metal/HPC confirmation was unavailable. KVM hardware counters were blocked; CUDA compilation was unavailable because nvcc was not installed."
       ],
       "required_validation": ["Header-only and compiled tests", "All widths and block sizes", "Compile time and binary size comparison", "Ensure no dispatch is added to inner loops"],
-      "goal_02_commits": ["6fa4b99c53e6a655f56451e61000b82c60c1ab50", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"]
+      "goal_02_commits": ["6fa4b99c53e6a655f56451e61000b82c60c1ab50", "b88013b10d61766abb8054b4ce9dd55f40fdb24a"],
+      "goal_02b_commits": ["93715e148e99b9aa74a280b0545305849bd7c401", "71d4c9f38c4690d39a49d106e54e6b592d7b31f3", "c295503d6002e59fd4da2acb81b4174bdc910a4e", "dac129e63c535e6e76c549c03384429b96b395a0"]
     },
     {
       "id": "CT-003",
